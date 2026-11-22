@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../services/native_image_service.dart';
+import '../theme/responsive_text.dart';
 import '../utils/cross_file_image.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
+import '../widgets/status_snackbar.dart';
 
 class NativeImagePickerPage extends StatefulWidget {
   const NativeImagePickerPage({super.key});
@@ -83,10 +87,11 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
       appBar: AppBar(
         title: const Text("选择机位图片"),
         actions: [
-          IconButton(
-            tooltip: "刷新",
+          SemanticIconButton(
+            icon: Icons.refresh,
+            tooltip: "刷新相册",
+            semanticLabel: "刷新相册列表",
             onPressed: _loading || _copying ? null : _loadImages,
-            icon: const Icon(Icons.refresh),
           ),
         ],
       ),
@@ -95,7 +100,7 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
           _buildBody(),
           if (_copying)
             Container(
-              color: Colors.black26,
+              color: Colors.black54,
               child: const Center(
                 child: Card(
                   child: Padding(
@@ -105,7 +110,7 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
                       children: [
                         CircularProgressIndicator(),
                         SizedBox(height: 12),
-                        Text("正在保存到应用数据..."),
+                        ResponsiveText("正在保存到应用数据..."),
                       ],
                     ),
                   ),
@@ -123,24 +128,19 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
     }
     final error = _error;
     if (error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.photo_library_outlined, size: 48),
-              const SizedBox(height: 12),
-              Text(error, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton(onPressed: _loadImages, child: const Text("重试")),
-            ],
-          ),
-        ),
+      return A11yEmptyState(
+        icon: Icons.photo_library_outlined,
+        title: "无法加载相册",
+        description: error,
+        actionButton: FilledButton(onPressed: _loadImages, child: const Text("重试")),
       );
     }
     if (_images.isEmpty) {
-      return const Center(child: Text("相册中没有可用图片"));
+      return const A11yEmptyState(
+        icon: Icons.photo_library_outlined,
+        title: "相册中没有可用图片",
+        description: "请授权相册读取权限后重试",
+      );
     }
     return GridView.builder(
       padding: const EdgeInsets.all(8),
@@ -172,12 +172,12 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
               bottom: 0,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-                color: Colors.black45,
-                child: Text(
+                color: Colors.black54,
+                child: ResponsiveText(
                   image.name.isEmpty ? "图片" : image.name,
+                  style: const TextStyle(color: Colors.white, fontSize: 11),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontSize: 11),
                 ),
               ),
             ),
@@ -229,18 +229,14 @@ class _NativeImagePickerPageState extends State<NativeImagePickerPage> {
       if (!mounted) return;
       if (path == null || path.isEmpty) {
         setState(() => _copying = false);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text("保存图片失败")));
+        StatusSnackbar.error(context, "保存图片失败");
         return;
       }
       Navigator.pop(context, path);
     } catch (error) {
       if (!mounted) return;
       setState(() => _copying = false);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("保存图片失败：$error")));
+      StatusSnackbar.error(context, "保存图片失败：$error");
     }
   }
 }

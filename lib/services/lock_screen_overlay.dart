@@ -3,6 +3,10 @@ import 'package:flutter/services.dart';
 
 /// Android 锁屏浮窗桥接
 /// iOS 无对应实现，调用会直接忽略
+///
+/// 无障碍说明：本文件通过 MethodChannel 向 Android 原生层传递 title、content、trainNo
+/// 等语义文本字段，原生层负责将其注入锁屏浮窗。这些文本字段应确保简洁可读，
+/// 以便系统 TalkBack 等屏幕阅读器能够朗读关键提示（如车次号、预警内容）。
 class LockScreenOverlay {
   static const MethodChannel _channel =
       MethodChannel('com.example.train_fans_family/overlay');

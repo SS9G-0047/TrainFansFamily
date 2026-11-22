@@ -56,6 +56,36 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+
+            <!-- 微信 / 文件管理器「用其他应用打开」.tff0047 分享文件 -->
+            <intent-filter android:label="车迷驿机位数据">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="content"
+                    android:host="*"
+                    android:mimeType="application/octet-stream"
+                    android:pathPattern=".*\\.tff0047" />
+                <data
+                    android:scheme="file"
+                    android:host="*"
+                    android:mimeType="application/octet-stream"
+                    android:pathPattern=".*\\.tff0047" />
+            </intent-filter>
+            <intent-filter android:label="车迷驿机位数据">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/x-tff0047" />
+                <data android:scheme="file" android:mimeType="application/x-tff0047" />
+            </intent-filter>
+            <!-- 从其他应用「分享到」车迷驿 -->
+            <intent-filter android:label="车迷驿机位数据">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

@@ -562,7 +562,7 @@ class _RailwayApi {
     }
   }
 
-  /// 最近担当的动车组（动车走车组号交路源 /train/{车次}，返回近期全部车组），
+  /// 最近担当的动车组（车次详情页专用，走 TFF 交路源 ?train_code={车次}），
   /// 普速只有车型时返回 12306 检索到的那一条；都没有则返回空列表。
   Future<List<_TrainConsist>> _consistsOf(_TrainDetail d) async {
     final key = 'consist|${d.trainCode.toUpperCase()}|${_fmtDash(d.date)}';
@@ -571,8 +571,8 @@ class _RailwayApi {
 
     final out = <_TrainConsist>[];
 
-    if (d.isEmu && _kRailReEnabled) {
-      final recs = await _railReByTrain(d.trainCode);
+    if (d.isEmu && _kTffEnabled) {
+      final recs = await _tffByTrain(d.trainCode);
       recs.sort((a, b) => b.date.compareTo(a.date)); // 最近担当排最前
 
       // 同一车组会被多天重复收录：按车组号去重，保留最近一次
@@ -604,8 +604,8 @@ class _RailwayApi {
           _TrainConsist(
             emuNo: r.emuNo,
             model: models[r.emuNo] ?? '',
-            note: r.date.isEmpty ? 'rail.re' : '担当 ${r.date}',
-            source: 'rail.re',
+            note: r.date.isEmpty ? 'TFF' : '担当 ${r.date}',
+            source: 'TFF',
             date: r.date,
           ),
         );
@@ -619,9 +619,9 @@ class _RailwayApi {
     return out;
   }
 
-  /// 车组号交路源：GET /train/{车次} → 该车次近期担当车组（供车次详情页用）
-  Future<List<_EmuRecord>> _railReByTrain(String trainCode) async {
-    final part = await _railRePartByTrain(trainCode);
+  /// TFF 交路源：GET ?train_code={车次} → 该车次近期担当车组（车次详情页用）
+  Future<List<_EmuRecord>> _tffByTrain(String trainCode) async {
+    final part = await _tffPartByTrain(trainCode);
     return part.records
         .where((r) => r.emuNo.isNotEmpty)
         .toList();
@@ -776,13 +776,12 @@ class _RailwayApi {
 
   /// 关键词既可以是车组号（CR400AF-2031 / CRH2A-2001），也可以是车次（G83）。
   ///
-  /// ⚠️ 车组号交路源两个方向的接口是不同的路径：
-  ///   GET /emu/{车组号}  → 该车组近期担当的车次
-  ///   GET /train/{车次}  → 该车次近期使用过的车组
-  /// 之前只打 /emu/，所以输入车次必然「未收录」。这里先判定关键词类型，
-  /// 再选对应路径；判不出来就两条都打。
+  /// ⚠️ 两个方向的接口是不同的路径：
+  ///   GET /history/emu/{车组号}  → 该车组近期担当的车次
+  ///   GET /history/train/{车次}  → 该车次近期使用过的车组
+  /// 先判定关键词类型，再选对应路径；判不出来就两条都打。
   ///
-  /// 车次路线拿到车组号后，会再并发补动车组数据源的历史与配属，
+  /// 车次路线拿到车组号后，会再并发补配属档案，
   /// 因此查一次 G83 能看到「近期用过的所有车组 + 各自的配属档案」。
   Future<_EmuResult> queryEmu(
     String keyword, {
@@ -795,36 +794,31 @@ class _RailwayApi {
         : _JsonCache.instance.get(key, _kTtlEmu);
     if (cached is _EmuResult) return cached;
 
-    if (!_kRailReEnabled && !_kCrhEnabled) {
+    if (!_kCrhEnabled) {
       throw Exception('未启用任何车组号数据源，请检查文件顶部开关');
     }
 
     final kind = _classifyEmuKeyword(q);
 
-    // ① 先按类型打车组号交路源
+    // ① 先按类型打动车组数据源
     final parts = <_EmuPart>[];
     final errors = <String>[];
 
-    Future<_EmuPart> railReBy(_EmuQueryKind k) {
+    Future<_EmuPart> crhBy(_EmuQueryKind k) {
       switch (k) {
         case _EmuQueryKind.train:
-          return _railRePartByTrain(q);
+          return _crhPartByTrain(q);
         case _EmuQueryKind.emu:
-          return _emuFromRailRe(q);
+          return _emuFromCrh(q);
         case _EmuQueryKind.unknown:
-          return _railReByKeyword(q); // 内部两条都试，取先成功的
+          return _crhByKeyword(q); // 内部两条都试，取先成功的
       }
     }
 
-    if (_kRailReEnabled) parts.add(await railReBy(kind));
+    parts.add(await crhBy(kind));
 
-    // ② 车组号路线：直接打动车组数据源
-    if (_kCrhEnabled && kind == _EmuQueryKind.emu) {
-      parts.add(await _emuFromCrh(q));
-    }
-
-    // ③ 车次路线：把车组号交路源给的车组号展开，补动车组数据源
-    if (_kCrhEnabled && kind == _EmuQueryKind.train) {
+    // ② 车次路线：把给到的车组号展开，补各自的配属档案
+    if (kind == _EmuQueryKind.train) {
       final emuNos = <String>[];
       final seen = <String>{};
       for (final p in parts) {
@@ -842,16 +836,11 @@ class _RailwayApi {
       }
     }
 
-    if (_kCrhEnabled && kind == _EmuQueryKind.unknown) {
-      parts.add(await _emuFromCrh(q));
-    }
-
-    // ③-b 兜底：按车组号一路查下来车组号交路源一条都没有，
+    // ③ 兜底：按车组号一路查下来一条记录都没有，
     // 再按车次路径试一次（仅此一次，常态不会多打请求）
-    if (_kRailReEnabled &&
-        kind == _EmuQueryKind.emu &&
+    if (kind == _EmuQueryKind.emu &&
         !parts.any((p) => p.records.isNotEmpty)) {
-      final asTrain = await _railRePartByTrain(q);
+      final asTrain = await _crhPartByTrain(q);
       if (asTrain.records.isNotEmpty) parts.add(asTrain);
     }
 
@@ -930,76 +919,43 @@ class _RailwayApi {
     return _EmuQueryKind.unknown;
   }
 
-  /// 判不出类型时：/train/ 与 /emu/ 都打一遍，取先有数据的那个
-  Future<_EmuPart> _railReByKeyword(String q) async {
-    final trainPart = await _railRePartByTrain(q);
+  /// 判不出类型时：/history/train/ 与 /history/emu/ 都打一遍，
+  /// 取先有数据的那个
+  Future<_EmuPart> _crhByKeyword(String q) async {
+    final trainPart = await _crhPartByTrain(q);
     if (trainPart.records.isNotEmpty) return trainPart;
-    final emuPart = await _emuFromRailRe(q);
+    final emuPart = await _emuFromCrh(q);
     if (emuPart.records.isNotEmpty) return emuPart;
     return trainPart.error == null ? trainPart : emuPart;
   }
 
-  /// ①-a 车组号交路源：GET /emu/{车组号} → [ {emu_no, train_no, date}, ... ]
-  ///     只接受车组号，传车次会「未收录」
-  ///
-  /// ⚠️ 车组号写法不统一：库里存的是 CR400BF5033（无横杠），
-  /// 但用户习惯输入 CR400BF-5033。带错写法请求会返回空数组（不是报错），
-  /// 之前只试一种写法，遇到写法不一致就静默「未收录」。
-  /// 这里按 _emuNoVariants 依次尝试，命中即用。
-  Future<_EmuPart> _emuFromRailRe(String q) async {
-    const name = 'rail.re';
-    final tried = <String>[];
-    String? lastErr;
-
-    for (final v in _emuNoVariants(q)) {
-      if (tried.contains(v)) continue;
-      tried.add(v);
-      try {
-        final res = await _getPlain(
-          Uri.parse('$_kRailReBase/emu/${Uri.encodeComponent(v)}'),
-          referer: AppEndpoints.railReReferer,
-        ).timeout(const Duration(seconds: 15));
-
-        if (res.statusCode == 404) {
-          lastErr = 'HTTP 404';
-          continue; // 换下一种写法再试
-        }
-        if (res.statusCode != 200) {
-          return _EmuPart.error(name, 'HTTP ${res.statusCode}');
-        }
-        final root = jsonDecode(res.body);
-        if (root is! List) return _EmuPart.error(name, '返回格式异常');
-
-        final out = _parseRailReList(root, fallbackEmu: q);
-        if (out.isNotEmpty) return _EmuPart(records: out, sourceName: name);
-        lastErr = '空结果';
-      } catch (e) {
-        lastErr = _cleanErr(e);
-      }
-    }
-    return _EmuPart.error(
-      name,
-      '未收录（已试 ${tried.join(' / ')}）${lastErr == null ? '' : '：$lastErr'}',
-    );
-  }
-
-  /// ①-b 车组号交路源：GET /train/{车次} → 该车次近期使用过的所有车组
-  ///     与 /emu/ 是两个不同的路径，查车次必须走这条
-  Future<_EmuPart> _railRePartByTrain(String trainCode) async {
-    const name = 'rail.re';
+  /// ①-b 动车组数据源：GET /history/train/{车次} → 该车次近期使用过的车组
+  ///     与 /history/emu/ 是两个不同的路径，查车次必须走这条
+  Future<_EmuPart> _crhPartByTrain(String trainCode) async {
+    const name = 'OpenCRHTracker';
     final code = trainCode.trim().toUpperCase();
     try {
       final res = await _getPlain(
-        Uri.parse('$_kRailReBase/train/${Uri.encodeComponent(code)}'),
-        referer: AppEndpoints.railReReferer,
+        Uri.parse('$_kCrhBase/history/train/${Uri.encodeComponent(code)}')
+            .replace(queryParameters: <String, String>{'limit': '30'}),
+        referer: AppEndpoints.crhReferer,
       ).timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 404) return _EmuPart.error(name, '未收录该车次');
+      if (res.statusCode == 429) {
+        return _EmuPart.error(name, '触发限频，稍后再试');
+      }
       if (res.statusCode != 200) {
         return _EmuPart.error(name, 'HTTP ${res.statusCode}');
       }
-      final root = jsonDecode(res.body);
-      if (root is! List) return _EmuPart.error(name, '返回格式异常');
 
-      final out = _parseRailReList(root, fallbackTrain: code);
+      final root = jsonDecode(res.body);
+      if (root is! Map) return _EmuPart.error(name, '返回格式异常');
+      if (root['ok'] == false) {
+        return _EmuPart.error(name, (root['error'] ?? '查询失败').toString());
+      }
+
+      final out = _parseCrhHistory(root);
       if (out.isEmpty) return _EmuPart.error(name, '未收录该车次');
       return _EmuPart(records: out, sourceName: name);
     } catch (e) {
@@ -1007,50 +963,139 @@ class _RailwayApi {
     }
   }
 
-  /// 车组号交路源两种接口返回结构一致，共用解析：
-  /// [ {emu_no, train_no, date}, ... ] → [_EmuRecord]
+  /// 动车组数据源历史记录解析（/history/emu/ 与 /history/train/ 结构一致）：
+  ///   data.items[]          车次 / 车组 id / 服务日 / 时刻表 id
+  ///   data.emuCodeMappings  {emuId: 完整车组号}
+  ///   data.timetableMappings{timetableId: {startStation, endStation,
+  ///                         startOffset, endOffset}}（offset 为当日秒数）
   ///
-  /// 字段名做多候选：接口改版 / 不同分支的字段命名不一致时（emuNo / train /
-  /// serviceDay …），只认死一个名字就会整页解析成空、显示「未收录」。
-  List<_EmuRecord> _parseRailReList(
-    List root, {
+  /// 两个方向的接口都会顺手带上反向映射，因此同一条记录既能拿到车次
+  /// 也能拿到车组号；缺哪项就用 fallback 补。
+  List<_EmuRecord> _parseCrhHistory(
+    Map root, {
     String fallbackEmu = '',
     String fallbackTrain = '',
   }) {
-    String pick(Map e, List<String> keys) {
-      for (final k in keys) {
-        final v = e[k];
-        if (v == null) continue;
-        final s = v.toString().trim();
-        if (s.isNotEmpty && s != 'null') return s;
+    final data = root['data'];
+    if (data is! Map) return const <_EmuRecord>[];
+    final items = data['items'];
+    if (items is! List) return const <_EmuRecord>[];
+
+    final emuMap = data['emuCodeMappings'];
+    final ttMap = data['timetableMappings'];
+
+    final out = <_EmuRecord>[];
+    for (final e in items) {
+      if (e is! Map) continue;
+
+      final day = e['serviceDay'];
+      final date = (day is int) ? _fmtDash(_serviceDayToDate(day)) : '';
+
+      final trainNo = _joinTrainCode(e['trainCode']).trim();
+      final emuId = e['emuId'];
+      final emuNo = (emuMap is Map)
+          ? _prettyEmuNo((emuMap['$emuId'] ?? '').toString())
+          : '';
+
+      final tt = (ttMap is Map) ? ttMap['${e['timetableId']}'] : null;
+
+      final emu = emuNo.isNotEmpty ? emuNo : fallbackEmu;
+      final train = trainNo.isNotEmpty ? trainNo : fallbackTrain;
+      if (emu.isEmpty && train.isEmpty) continue;
+
+      out.add(_EmuRecord(
+        emuNo: emu,
+        trainCode: train,
+        date: date,
+        source: _EmuSource.crhTracker,
+        departTime: _hmFromDayOffset(tt is Map ? tt['startOffset'] : null),
+        startStation: (tt is Map ? tt['startStation'] : null)?.toString() ?? '',
+        arriveTime: _hmFromDayOffset(tt is Map ? tt['endOffset'] : null),
+        endStation: (tt is Map ? tt['endStation'] : null)?.toString() ?? '',
+      ));
+    }
+    return out;
+  }
+
+  /// TFF 交路源请求：HTTPS 优先，握手失败回退明文 HTTP。
+  ///
+  /// ⚠️ 该域名挂在 Cloudflare 下，部分网络会按 SNI 重置 TLS 握手
+  /// （HandshakeException: Connection terminated during handshake），
+  /// 实测同域名 80 端口可正常直连且不跳转 HTTPS，故握手失败时
+  /// 降级 HTTP 重试一次。时刻/交路属公开数据，明文可接受。
+  /// 不用 HandshakeException 类型判断：本库要兼容 Web 编译，不能引 dart:io。
+  Future<http.Response> _getTff(Uri uri) async {
+    const timeout = Duration(seconds: 15);
+    try {
+      return await _getPlain(uri).timeout(timeout);
+    } catch (e) {
+      final s = e.toString().toLowerCase();
+      final handshakeFail =
+          s.contains('handshake') || s.contains('connection terminated');
+      if (uri.scheme == 'https' && handshakeFail) {
+        return _getPlain(uri.replace(scheme: 'http')).timeout(timeout);
       }
-      return '';
+      rethrow;
+    }
+  }
+
+  /// TFF 交路源：GET /api/emu/search?train_code={车次}
+  /// 不传 run_date 时服务端默认查近 30 天
+  Future<_EmuPart> _tffPartByTrain(String trainCode) async {
+    const name = 'tff';
+    final code = trainCode.trim().toUpperCase();
+    try {
+      final res = await _getTff(
+        Uri.parse('$_kTffEmuSearch?train_code=${Uri.encodeComponent(code)}'),
+      );
+      if (res.statusCode != 200) {
+        return _EmuPart.error(name, 'HTTP ${res.statusCode}');
+      }
+      final root = jsonDecode(res.body);
+      if (root is! List) return _EmuPart.error(name, '返回格式异常');
+
+      final out = _parseTffList(root, fallbackTrain: code);
+      if (out.isEmpty) return _EmuPart.error(name, '未收录该车次');
+      return _EmuPart(records: out, sourceName: name);
+    } catch (e) {
+      return _EmuPart.error(name, _cleanErr(e));
+    }
+  }
+
+  /// TFF 交路源返回结构：
+  /// [ {train_code, run_date, group_no, depart_time, start_station,
+  ///    arrive_time, end_station}, ... ] → [_EmuRecord]
+  /// 始发/终到时间与地点可能为 null，容错成空串。
+  List<_EmuRecord> _parseTffList(
+    List root, {
+    String fallbackTrain = '',
+  }) {
+    String pick(Map e, String key) {
+      final v = e[key];
+      if (v == null) return '';
+      final s = v.toString().trim();
+      return (s.isEmpty || s == 'null') ? '' : s;
     }
 
     final out = <_EmuRecord>[];
     for (final e in root) {
       if (e is! Map) continue;
-      final emuNo = _prettyEmuNo(
-        pick(e, const <String>['emu_no', 'emuNo', 'emu', 'trainset', 'trainset_no']),
-      );
-      // train_no 可能是 "G83/G86" 这类复合写法，只取首段
-      final trainNo = pick(
-        e,
-        const <String>['train_no', 'trainNo', 'train_code', 'trainCode', 'train'],
-      ).split('/').first.trim();
-      final date = pick(
-        e,
-        const <String>['date', 'run_date', 'service_day', 'serviceDay', 'day'],
-      );
+      final emuNo = _prettyEmuNo(pick(e, 'group_no'));
+      // train_code 可能是 "G83/G86" 这类复合写法，只取首段
+      final trainNo = pick(e, 'train_code').split('/').first.trim();
+      final date = pick(e, 'run_date');
       final short = date.length >= 16 ? date.substring(0, 16) : date;
-      final emu = emuNo.isNotEmpty ? emuNo : fallbackEmu;
       final train = trainNo.isNotEmpty ? trainNo : fallbackTrain;
-      if (emu.isEmpty && train.isEmpty) continue;
+      if (emuNo.isEmpty && train.isEmpty) continue;
       out.add(_EmuRecord(
-        emuNo: emu,
+        emuNo: emuNo,
         trainCode: train,
         date: short.length >= 10 ? short.substring(0, 10) : short,
-        source: _EmuSource.railRe,
+        source: _EmuSource.tff,
+        departTime: pick(e, 'depart_time'),
+        startStation: pick(e, 'start_station'),
+        arriveTime: pick(e, 'arrive_time'),
+        endStation: pick(e, 'end_station'),
       ));
     }
     return out;
@@ -1076,26 +1121,11 @@ class _RailwayApi {
 
         if (hist.statusCode == 200) {
           final root = jsonDecode(hist.body);
-          final data = (root is Map) ? root['data'] : null;
-          final items = (data is Map) ? (data['items'] as List?) : null;
-          if (items != null) {
-            for (final e in items) {
-              if (e is! Map) continue;
-              final code = _joinTrainCode(e['trainCode']);
-              final day = e['serviceDay'];
-              final date = (day is int)
-                  ? _fmtDash(_serviceDayToDate(day))
-                  : '';
-              parsed.add(_EmuRecord(
-                emuNo: _prettyEmuNo(q),
-                trainCode: code,
-                date: date,
-                source: _EmuSource.crhTracker,
-              ));
+          if (root is Map) {
+            parsed.addAll(_parseCrhHistory(root, fallbackEmu: _prettyEmuNo(q)));
+            if (root['ok'] == false) {
+              histErr = (root['error'] ?? '查询失败').toString();
             }
-          }
-          if (root is Map && root['ok'] == false) {
-            histErr = (root['error'] ?? '查询失败').toString();
           }
         } else if (hist.statusCode == 404) {
           histErr = '未收录';

@@ -5,8 +5,11 @@ import 'package:flutter/services.dart';
 // import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/update_service.dart';
+import '../theme/responsive_text.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
 
-/// 更新对话框
+/// 更新对话框（WCAG 2.1 AAA 无障碍版本）
 class UpdateDialog extends StatefulWidget {
   final AppUpdateInfo updateInfo;
 
@@ -237,6 +240,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     // final status = _updateService.downloadStatus;
     // final progress = _updateService.downloadProgress;
     // final error = _updateService.downloadError;
+    final cs = Theme.of(context).colorScheme;
 
     return PopScope(
       canPop: !isForce,
@@ -247,14 +251,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
           SystemNavigator.pop();
         }
       },
-      child: AlertDialog(
-        title: Row(
-          children: [
-            const Icon(Icons.system_update, color: Colors.blue),
-            const SizedBox(width: 8),
-            Text(isForce ? '发现重要更新' : '发现新版本'),
-          ],
-        ),
+      child: A11yModalDialog(
+        title: isForce ? '发现重要更新' : '发现新版本',
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -263,21 +261,21 @@ class _UpdateDialogState extends State<UpdateDialog> {
               // 版本信息
               Row(
                 children: [
-                  Text(
+                  ResponsiveText(
                     'v${widget.updateInfo.versionName ?? ''}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
-                      color: Colors.blue,
+                      color: cs.primary,
                     ),
                   ),
                   const SizedBox(width: 8),
                   if (widget.updateInfo.formattedSize.isNotEmpty)
-                    Text(
+                    ResponsiveText(
                       '(${widget.updateInfo.formattedSize})',
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.grey[600],
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
                 ],
@@ -285,19 +283,19 @@ class _UpdateDialogState extends State<UpdateDialog> {
               const SizedBox(height: 12),
 
               // 更新日志
-              const Text(
+              ResponsiveText(
                 '更新内容：',
-                style: TextStyle(fontWeight: FontWeight.w500),
+                style: const TextStyle(fontWeight: FontWeight.w500),
               ),
               const SizedBox(height: 8),
               Container(
                 width: double.maxFinite,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.grey.withValues(alpha: 0.05),
+                  color: cs.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(
+                child: ResponsiveText(
                   widget.updateInfo.changelog ?? '暂无更新说明',
                   style: const TextStyle(fontSize: 14, height: 1.5),
                 ),
@@ -306,30 +304,38 @@ class _UpdateDialogState extends State<UpdateDialog> {
               const SizedBox(height: 12),
 
               // 下载提示
-              const Text(
+              ResponsiveText(
                 '点击下方按钮跳转到浏览器下载更新',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
+                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
               ),
 
               // 强制更新提示
               if (isForce) ...[
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: Colors.orange[700], size: 18),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '此版本为强制更新，更新后才能继续使用',
-                        style: TextStyle(
-                          color: Colors.orange[700],
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
+                Semantics(
+                  container: true,
+                  label: '强制更新提醒',
+                  child: Row(
+                    children: [
+                      SemanticIcon(
+                        Icons.warning_amber_rounded,
+                        semanticLabel: '强制更新警告',
+                        color: cs.error,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: ResponsiveText(
+                          '此版本为强制更新，更新后才能继续使用',
+                          style: TextStyle(
+                            color: cs.error,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ],

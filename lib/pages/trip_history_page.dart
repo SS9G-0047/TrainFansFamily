@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../models/trip_record.dart';
 import '../services/trip_service.dart';
+import '../theme/responsive_text.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
 import 'trip_detail_page.dart';
 
 class TripHistoryPage extends StatefulWidget {
@@ -39,23 +42,19 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
         title: const Text("历史行程"),
         actions: [
           if (history.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.delete_sweep),
-              tooltip: "清空全部",
+            SemanticIconButton(
+              icon: Icons.delete_sweep,
+              tooltip: "清空全部历史行程",
+              semanticLabel: "清空全部历史行程",
               onPressed: () => _confirmClearAll(context),
             ),
         ],
       ),
       body: history.isEmpty
-          ? const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.history, size: 64, color: Colors.grey),
-                  SizedBox(height: 16),
-                  Text("暂无历史行程", style: TextStyle(color: Colors.grey)),
-                ],
-              ),
+          ? const A11yEmptyState(
+              icon: Icons.history,
+              title: "暂无历史行程",
+              description: "开启记录后乘车和出行轨迹将出现在这里",
             )
           : ListView.builder(
               padding: const EdgeInsets.all(12),
@@ -75,6 +74,7 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
         "${(duration.inMinutes % 60).toString().padLeft(2, '0')}:"
         "${(duration.inSeconds % 60).toString().padLeft(2, '0')}";
 
+    final cs = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: InkWell(
@@ -100,35 +100,38 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
+                        ResponsiveText(
                           record.displayTitle,
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
                           ),
                         ),
-                        Text(
+                        ResponsiveText(
                           "${record.tripType.label}"
                           "${record.identifier.isNotEmpty ? ' · ${record.tripType.idLabel}：${record.identifier}' : ''}",
                           style: TextStyle(
-                            color: Colors.grey.shade600,
+                            color: cs.onSurfaceVariant,
                             fontSize: 12,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 20),
+                  SemanticIconButton(
+                    icon: Icons.delete_outline,
+                    tooltip: "删除该行程",
+                    semanticLabel: "删除行程记录",
+                    color: cs.error,
                     onPressed: () => _confirmDelete(context, record),
                   ),
-                  const Icon(Icons.chevron_right, color: Colors.grey),
+                  Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
                 ],
               ),
               const SizedBox(height: 4),
-              Text(
+              ResponsiveText(
                 _formatDateTime(record.startedAt),
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
               ),
               const SizedBox(height: 8),
               Row(
@@ -147,6 +150,7 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
   }
 
   Widget _tripTypeIcon(TripType type) {
+    final cs = Theme.of(context).colorScheme;
     final icon = switch (type) {
       TripType.walking => Icons.directions_walk,
       TripType.cycling => Icons.directions_bike,
@@ -154,15 +158,16 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
       TripType.train => Icons.train,
       TripType.airplane => Icons.flight,
     };
-    return Icon(icon, color: Colors.blue, size: 28);
+    return SemanticIcon(icon, semanticLabel: '行程类型', color: cs.primary, size: 28);
   }
 
   Widget _miniStat(String label, String value) {
+    final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: Column(
         children: [
-          Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-          Text(
+          ResponsiveText(label, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+          ResponsiveText(
             value,
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
           ),
@@ -172,19 +177,22 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
   }
 
   Future<void> _confirmDelete(BuildContext context, TripRecord record) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("删除行程"),
-        content: Text("确定删除「${record.displayTitle}」？"),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("取消")),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text("删除", style: TextStyle(color: Colors.red)),
+    final cs = Theme.of(context).colorScheme;
+    final ok = await A11yModalDialog.show<bool>(
+      context,
+      title: '删除行程',
+      content: ResponsiveText("确定删除「${record.displayTitle}」？"),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("取消")),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: FilledButton.styleFrom(
+            backgroundColor: cs.error,
+            foregroundColor: cs.onError,
           ),
-        ],
-      ),
+          child: const Text("删除"),
+        ),
+      ],
     );
     if (ok == true) {
       await _tripService.deleteRecord(record.id);
@@ -192,19 +200,22 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
   }
 
   Future<void> _confirmClearAll(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("清空全部历史"),
-        content: const Text("确定清空所有历史行程记录？此操作不可撤销。"),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("取消")),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text("清空", style: TextStyle(color: Colors.red)),
+    final cs = Theme.of(context).colorScheme;
+    final ok = await A11yModalDialog.show<bool>(
+      context,
+      title: '清空全部历史',
+      content: const ResponsiveText("确定清空所有历史行程记录？此操作不可撤销。"),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("取消")),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: FilledButton.styleFrom(
+            backgroundColor: cs.error,
+            foregroundColor: cs.onError,
           ),
-        ],
-      ),
+          child: const Text("清空"),
+        ),
+      ],
     );
     if (ok == true) {
       await _tripService.clearHistory();

@@ -11,6 +11,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../theme/responsive_text.dart';
+import '../widgets/status_snackbar.dart';
+
 /// ────────────────────────────────────────────────────────────
 /// 应用元信息：发布前把这里替换成真实内容即可，页面无需改动
 /// ────────────────────────────────────────────────────────────
@@ -617,7 +620,7 @@ class _Chip extends StatelessWidget {
         children: [
           Icon(icon, size: 13, color: c),
           const SizedBox(width: 4),
-          Text(
+          ResponsiveText(
             label,
             style: TextStyle(
               fontSize: 11,
@@ -704,8 +707,7 @@ Future<void> _launch(BuildContext context, String url) async {
     // 忽略，统一走下方提示
   }
   if (context.mounted) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('无法打开链接：$url')));
+    StatusSnackbar.error(context, '无法打开链接：$url');
   }
 }
 

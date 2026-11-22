@@ -12,13 +12,14 @@ const String _kUserAgent =
     '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 // ── 车组号数据源 ───────────────────────────────────────────────────────────
-// ① 车组号交路源（静态站 + 公开 JSON，无鉴权，地址见 AppEndpoints.railReBase）
-//    GET /emu/{车组号}    → [{emu_no, train_no, date}, ...]
-//    GET /train/{车次}    → 同上（仅收录 G/D/C 动车）
-const String _kRailReBase = AppEndpoints.railReBase;
+// ① TFF 交路源（自建，地址见 AppEndpoints.tffEmuSearch）
+//    ⚠️ 仅车次详情页的「担当车组」在用，交路查询页不走这里
+//    GET /api/emu/search?train_code={车次}   → 按车次查交路
+const String _kTffEmuSearch = AppEndpoints.tffEmuSearch;
 
 // ② 动车组数据源（公开开发者 API，匿名可调用但有配额，地址见 AppEndpoints.crhBase）
 //    GET /api/v2/history/emu/{车组号}      → 该车组历史担当车次
+//    GET /api/v2/history/train/{车次}      → 该车次近期担当车组
 //    GET /api/v2/allocation/emu/{车组号}   → 配属/车型/路局/动车所
 //    GET /api/v2/timetable/station/{站名}  → 车站当日时刻表（大屏数据）
 const String _kCrhBase = AppEndpoints.crhBase;
@@ -33,7 +34,7 @@ const String _kHuangheMileagePath = AppEndpoints.huangheMileagePath;
 
 const bool _kHuangheEnabled = true;
 
-const bool _kRailReEnabled = true;
+const bool _kTffEnabled = true;
 
 const bool _kCrhEnabled = true;
 
@@ -476,7 +477,7 @@ class _StationTrain {
 // ───────────────────────────────────────────────────────────────────────────
 
 /// 车组号来源
-enum _EmuSource { railRe, crhTracker }
+enum _EmuSource { tff, crhTracker }
 
 /// 一条车组担当记录
 class _EmuRecord {
@@ -485,12 +486,29 @@ class _EmuRecord {
   final String date; // 2025-10-19 / 2025-10-19 20:22
   final _EmuSource source;
 
+  /// 始发/终到信息（数据源提供时才有，缺失为空串）
+  final String departTime; // 13:23
+  final String startStation; // 商丘
+  final String arriveTime; // 17:28
+  final String endStation; // 北京西
+
   const _EmuRecord({
     required this.emuNo,
     required this.trainCode,
     required this.date,
     required this.source,
+    this.departTime = '',
+    this.startStation = '',
+    this.arriveTime = '',
+    this.endStation = '',
   });
+
+  /// 有始发/终到信息
+  bool get hasRoute =>
+      startStation.isNotEmpty ||
+      endStation.isNotEmpty ||
+      departTime.isNotEmpty ||
+      arriveTime.isNotEmpty;
 }
 
 /// 车组配属档案（动车组数据源 /allocation/emu 提供）

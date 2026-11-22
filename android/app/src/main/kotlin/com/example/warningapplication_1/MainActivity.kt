@@ -39,9 +39,14 @@ class MainActivity : FlutterActivity() {
     private val ttsChannel = "com.example.train_fans_family/tts"
     private val imageChannel = "com.example.train_fans_family/native_images"
     private val locationStreamChannel = "com.example.train_fans_family/location_stream"
+    private val openFileChannel = "com.example.train_fans_family/open_file"
     private val takePhotoRequestCode = 8102
     private val imagePermissionRequestCode = 8103
     private val cameraPermissionRequestCode = 8104
+
+    // 「用其他应用打开」传入的文件通道与冷启动挂起路径
+    private var openFileMethodChannel: MethodChannel? = null
+    private var pendingOpenFilePath: String? = null
 
     // 实时位置流
     private var streamLocationManager: LocationManager? = null
@@ -82,7 +87,73 @@ class MainActivity : FlutterActivity() {
         setupTtsChannel(flutterEngine)
         setupImageChannel(flutterEngine)
         setupLocationStreamChannel(flutterEngine)
+        setupOpenFileChannel(flutterEngine)
+        // 冷启动：应用被「用其他应用打开」唤起
+        pendingOpenFilePath = extractIncomingFile(intent)
     }
+
+    // region 外部文件打开通道
+
+    private fun setupOpenFileChannel(flutterEngine: FlutterEngine) {
+        val channel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            openFileChannel
+        )
+        openFileMethodChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getLaunchFile" -> {
+                    val path = pendingOpenFilePath
+                    pendingOpenFilePath = null
+                    result.success(path)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val path = extractIncomingFile(intent) ?: return
+        openFileMethodChannel?.invokeMethod("openFile", path)
+    }
+
+    /// 从 ACTION_VIEW / ACTION_SEND 意图中取出文件并复制到缓存目录。
+    private fun extractIncomingFile(intent: Intent?): String? {
+        if (intent == null) return null
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        } ?: return null
+        return copyIncomingToCache(uri)
+    }
+
+    private fun copyIncomingToCache(uri: Uri): String? {
+        return try {
+            val name = getDisplayName(uri).ifBlank {
+                "shared_${System.currentTimeMillis()}.tff0047"
+            }.replace(Regex("[^A-Za-z0-9._\\u4e00-\\u9fa5-]"), "_")
+            val dir = File(cacheDir, "incoming").apply { mkdirs() }
+            val dest = File(dir, name)
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            } ?: return null
+            dest.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // endregion
 
     // region Overlay 通道
 

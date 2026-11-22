@@ -139,7 +139,7 @@ class UpdateService extends ChangeNotifier {
   static const String channel = 'stable';
 
   /// 硬编码兜底版本（最后一道防线）
-  static const String _fallbackVersionName = '0.0.2-beta';
+  static const String _fallbackVersionName = '1.0.0-pre1';
   static const int _fallbackBuildNumber = 3;
 
   final Dio _dio = Dio();

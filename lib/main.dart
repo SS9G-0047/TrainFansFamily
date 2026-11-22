@@ -2,14 +2,51 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'pages/home_page.dart';
 import 'services/app_settings_service.dart';
+import 'services/camera_position_share_service.dart';
+import 'services/incoming_file_service.dart';
 import 'services/warning_notification_service.dart';
+import 'theme/a11y_color.dart';
+import 'theme/accessibility_theme.dart';
+import 'widgets/status_snackbar.dart';
+
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+bool _handlingIncomingFile = false;
+
+/// 处理系统「用其他应用打开 / 分享到」传入的 .tff0047 文件。
+Future<void> _handleIncomingFile(String? path) async {
+  if (path == null || path.isEmpty || _handlingIncomingFile) return;
+  _handlingIncomingFile = true;
+  IncomingFileService.instance.incomingPath.value = null;
+  try {
+    final result =
+        await CameraPositionShareService.instance.importFromPath(path);
+    if (result == null) return;
+    final context = rootNavigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    if (!result.success) {
+      StatusSnackbar.error(context, result.errorMessage ?? '导入失败');
+    } else if (result.totalGroups == 0 && result.totalPositions == 0) {
+      StatusSnackbar.warn(context, '文件中暂无数据');
+    } else {
+      StatusSnackbar.success(
+        context,
+        '已从分享文件导入：新增 ${result.newGroups} 个分组、${result.newPositions} 个机位，更新 ${result.updatedGroups + result.updatedPositions} 个',
+      );
+    }
+  } catch (e) {
+    final context = rootNavigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    StatusSnackbar.error(context, '导入失败：$e');
+  } finally {
+    _handlingIncomingFile = false;
+  }
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // 全局错误处理：过滤地图瓦片加载过程中的非致命异常
-  // 包括：瓦片取消加载(CancellationException)、网络请求失败、超时等
-  // 这些异常不影响应用功能，瓦片加载失败后对应区域仅显示空白
   FlutterError.onError = (FlutterErrorDetails details) {
     final exceptionStr = details.exception.toString();
     final stackStr = details.stack?.toString() ?? '';
@@ -19,12 +56,10 @@ Future<void> main() async {
       return;
     }
 
-    // 瓦片取消加载（flutter_map 缩放/平移时的正常行为）
     if (exceptionStr.contains('Cancelled') ||
         exceptionStr.contains('CancellationException')) {
       return;
     }
-    // 网络请求失败（404/204/超时/连接失败等，地图瓦片加载时常见）
     if (exceptionStr.contains('SocketException') ||
         exceptionStr.contains('HandshakeException') ||
         exceptionStr.contains('TimeoutException') ||
@@ -38,7 +73,6 @@ Future<void> main() async {
         exceptionStr.contains('Invalid tile coordinates')) {
       return;
     }
-    // 通过堆栈判断是否为瓦片加载相关错误
     if (stackStr.contains('tile') ||
         stackStr.contains('Tile') ||
         stackStr.contains('flutter_map') ||
@@ -52,6 +86,10 @@ Future<void> main() async {
   };
 
   await WarningNotificationService.instance.initialize();
+  await IncomingFileService.instance.initialize();
+  IncomingFileService.instance.incomingPath.addListener(() {
+    _handleIncomingFile(IncomingFileService.instance.incomingPath.value);
+  });
   runApp(const MyApp());
 }
 
@@ -64,8 +102,27 @@ class MyApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: settings,
       builder: (context, child) {
+        // 基础 ColorScheme
+        final lightScheme = ColorScheme.fromSeed(
+          seedColor: const Color.fromARGB(255, 37, 157, 255),
+          brightness: Brightness.light,
+        );
+        final darkScheme = ColorScheme.fromSeed(
+          seedColor: const Color.fromARGB(255, 37, 157, 255),
+          brightness: Brightness.dark,
+        );
+
+        // AAA 状态色
+        final lightStatus = AAAStatusColors(lightScheme);
+        final darkStatus = AAAStatusColors(darkScheme);
+
+        // AAA 合格主题
+        final lightTheme = buildAccessibleTheme(lightScheme, lightStatus);
+        final darkTheme = buildAccessibleTheme(darkScheme, darkStatus);
+
         return MaterialApp(
           title: '车迷驿',
+          navigatorKey: rootNavigatorKey,
           locale: const Locale('zh', 'CN'),
           supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
           localizationsDelegates: const [
@@ -76,23 +133,9 @@ class MyApp extends StatelessWidget {
           themeMode: settings.followSystemTheme
               ? ThemeMode.system
               : ThemeMode.light,
-          theme: ThemeData(
-            brightness: Brightness.light,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color.fromARGB(255, 37, 157, 255),
-              brightness: Brightness.light,
-            ),
-            useMaterial3: true,
-        ),
-          darkTheme: ThemeData(
-            brightness: Brightness.dark,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color.fromARGB(255, 37, 157, 255),
-              brightness: Brightness.dark,
-            ),
-            useMaterial3: true,
-          ),
-          home: const MyHomePage(title: '首页'),
+          theme: lightTheme,
+          darkTheme: darkTheme,
+          home: applyClampedTextScaling(const MyHomePage(title: '首页')),
           debugShowCheckedModeBanner: false,
         );
       },

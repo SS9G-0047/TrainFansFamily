@@ -8,7 +8,11 @@ import 'package:train_fans_family/widgets/maplibre_map.dart';
 import '../models/warning_history_record.dart';
 import '../services/camera_position_service.dart';
 import '../services/warning_history_service.dart';
+import '../theme/responsive_text.dart';
 import '../utils/map_config.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
+import '../widgets/status_snackbar.dart';
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key});
@@ -55,27 +59,33 @@ class _HistoryPageState extends State<HistoryPage> {
     final records = _filteredRecords();
     return Scaffold(
       appBar: AppBar(
-        title: Text(_manageMode
-            ? "已选 ${_selectedForDeletion.length} 项"
-            : "历史预警记录"),
+        title: ResponsiveText(
+          _manageMode
+              ? "已选 ${_selectedForDeletion.length} 项"
+              : "历史预警记录",
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
         actions: [
           if (!_manageMode && records.isNotEmpty)
-            IconButton(
+            SemanticIconButton(
               tooltip: "批量管理",
+              semanticLabel: "进入批量管理模式，可选择删除多条历史记录",
               onPressed: () => setState(() => _manageMode = true),
-              icon: const Icon(Icons.manage_history),
+              icon: Icons.manage_history,
             ),
           if (!_manageMode && _historyService.records.isNotEmpty)
-            IconButton(
+            SemanticIconButton(
               tooltip: "清空全部",
+              semanticLabel: "清空所有历史预警记录",
               onPressed: _confirmClearAll,
-              icon: const Icon(Icons.delete_sweep),
+              icon: Icons.delete_sweep,
             ),
           if (_manageMode)
-            IconButton(
+            SemanticIconButton(
               tooltip: "退出管理",
+              semanticLabel: "退出批量管理模式",
               onPressed: _exitManageMode,
-              icon: const Icon(Icons.close),
+              icon: Icons.close,
             ),
         ],
       ),
@@ -83,7 +93,11 @@ class _HistoryPageState extends State<HistoryPage> {
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.center,
                   children: [
                     TextButton(
                       onPressed: () => setState(() {
@@ -95,20 +109,24 @@ class _HistoryPageState extends State<HistoryPage> {
                             ..addAll(records.map((r) => r.id));
                         }
                       }),
-                      child: Text(
+                      child: ResponsiveText(
                         _selectedForDeletion.length == records.length
                             ? "取消全选"
                             : "全选",
+                        style: const TextStyle(fontSize: 15),
                       ),
                     ),
-                    const Spacer(),
                     FilledButton.icon(
                       onPressed: _selectedForDeletion.isEmpty
                           ? null
                           : _confirmBatchDelete,
-                      icon: const Icon(Icons.delete_outline),
-                      label: Text(
+                      icon: SemanticIcon(
+                        Icons.delete_outline,
+                        semanticLabel: '删除选中的 ${_selectedForDeletion.length} 条记录',
+                      ),
+                      label: ResponsiveText(
                         "删除${_selectedForDeletion.isEmpty ? '' : '(${_selectedForDeletion.length})'}",
+                        style: const TextStyle(fontSize: 15),
                       ),
                     ),
                   ],
@@ -121,7 +139,11 @@ class _HistoryPageState extends State<HistoryPage> {
           _buildSearchPanel(context),
           Expanded(
             child: records.isEmpty
-                ? const Center(child: Text("暂无匹配的历史记录"))
+                ? const A11yEmptyState(
+                    icon: Icons.history_edu,
+                    title: "暂无匹配的历史记录",
+                    description: "尝试调整搜索条件或日期范围。",
+                  )
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                     itemCount: records.length,
@@ -145,18 +167,26 @@ class _HistoryPageState extends State<HistoryPage> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(
+                    icon: SemanticIcon(
+                      Icons.calendar_today,
+                      size: 18,
+                      semanticLabel: _selectedDate == null
+                          ? '选择日期'
+                          : '已选择日期 ${_formatDate(_selectedDate!)}',
+                    ),
+                    label: ResponsiveText(
                       _selectedDate == null
                           ? "选择日期"
                           : _formatDate(_selectedDate!),
+                      style: const TextStyle(fontSize: 15),
                     ),
                     onPressed: _pickDate,
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton(
+                SemanticIconButton(
                   tooltip: "清除日期",
+                  semanticLabel: "清除已选择的日期和时间",
                   onPressed: _selectedDate == null
                       ? null
                       : () {
@@ -166,7 +196,7 @@ class _HistoryPageState extends State<HistoryPage> {
                             _endTime = null;
                           });
                         },
-                  icon: const Icon(Icons.clear),
+                  icon: Icons.clear,
                 ),
               ],
             ),
@@ -178,10 +208,11 @@ class _HistoryPageState extends State<HistoryPage> {
                     onPressed: _selectedDate == null
                         ? null
                         : () => _pickTime(isStart: true),
-                    child: Text(
+                    child: ResponsiveText(
                       _startTime == null
                           ? "开始时间"
                           : _formatTimeOfDay(_startTime!),
+                      style: const TextStyle(fontSize: 15),
                     ),
                   ),
                 ),
@@ -191,8 +222,9 @@ class _HistoryPageState extends State<HistoryPage> {
                     onPressed: _selectedDate == null
                         ? null
                         : () => _pickTime(isStart: false),
-                    child: Text(
+                    child: ResponsiveText(
                       _endTime == null ? "结束时间" : _formatTimeOfDay(_endTime!),
+                      style: const TextStyle(fontSize: 15),
                     ),
                   ),
                 ),
@@ -201,20 +233,24 @@ class _HistoryPageState extends State<HistoryPage> {
             const SizedBox(height: 8),
             TextField(
               controller: _trainController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: "按车次搜索",
-                prefixIcon: Icon(Icons.train),
-                border: OutlineInputBorder(),
+                prefixIcon: SemanticIcon(Icons.train, semanticLabel: '搜索车次'),
+                border: const OutlineInputBorder(),
                 isDense: true,
+                helperText: null,
               ),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: _locomotiveController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: "按机车搜索",
-                prefixIcon: Icon(Icons.directions_railway),
-                border: OutlineInputBorder(),
+                prefixIcon: SemanticIcon(
+                  Icons.directions_railway,
+                  semanticLabel: '搜索机车',
+                ),
+                border: const OutlineInputBorder(),
                 isDense: true,
               ),
             ),
@@ -225,17 +261,20 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Widget _buildRecordCard(WarningHistoryRecord record) {
+    final scheme = Theme.of(context).colorScheme;
     final latest = record.latest;
     if (_manageMode) {
       final checked = _selectedForDeletion.contains(record.id);
       return Card(
         margin: const EdgeInsets.only(bottom: 10),
         child: ListTile(
-          leading: IconButton(
-            icon: Icon(
-              checked ? Icons.check_box : Icons.check_box_outline_blank,
-              color: checked ? Theme.of(context).colorScheme.primary : null,
-            ),
+          leading: SemanticIconButton(
+            icon: checked ? Icons.check_box : Icons.check_box_outline_blank,
+            tooltip: checked ? "取消选择" : "选择此条记录",
+            semanticLabel: checked
+                ? "已选中，点击取消选择此条记录"
+                : "未选中，点击选择此条记录",
+            color: checked ? scheme.primary : null,
             onPressed: () => setState(() {
               if (checked) {
                 _selectedForDeletion.remove(record.id);
@@ -244,13 +283,13 @@ class _HistoryPageState extends State<HistoryPage> {
               }
             }),
           ),
-          title: Text(
+          title: ResponsiveText(
             "车次：${record.trainNo}",
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
           ),
-          subtitle: Text(
+          subtitle: ResponsiveText(
             "${_formatDateTime(record.startedAt)} 至 ${_formatDateTime(record.updatedAt)} · ${record.points.length} 个时刻",
-            style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
           ),
           tileColor: Colors.transparent,
           onTap: () => setState(() {
@@ -282,7 +321,7 @@ class _HistoryPageState extends State<HistoryPage> {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
+                    child: ResponsiveText(
                       "车次：${record.trainNo}",
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
@@ -290,13 +329,17 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: Colors.grey),
+                  SemanticIcon(
+                    Icons.chevron_right,
+                    semanticLabel: '点击查看车次 ${record.trainNo} 的详情',
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ],
               ),
               const SizedBox(height: 4),
-              Text(
+              ResponsiveText(
                 "${_formatDateTime(record.startedAt)} 至 ${_formatDateTime(record.updatedAt)} · ${record.points.length} 个时刻",
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
               ),
               const SizedBox(height: 8),
               _buildSummary(latest),
@@ -326,56 +369,80 @@ class _HistoryPageState extends State<HistoryPage> {
   Future<void> _confirmBatchDelete() async {
     if (_selectedForDeletion.isEmpty) return;
     final count = _selectedForDeletion.length;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("批量删除"),
-        content: Text("确定删除选中的 $count 条历史记录？此操作不可撤销。"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text("取消"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text("删除", style: TextStyle(color: Colors.red)),
-          ),
-        ],
+    final scheme = Theme.of(context).colorScheme;
+    final confirmed = await A11yModalDialog.show<bool>(
+      context,
+      title: "批量删除",
+      content: ResponsiveText(
+        "确定删除选中的 $count 条历史记录？此操作不可撤销。",
+        style: const TextStyle(fontSize: 15),
       ),
+      actions: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const ResponsiveText("取消", style: TextStyle(fontSize: 15)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: const ResponsiveText("删除", style: TextStyle(fontSize: 15)),
+            ),
+          ],
+        ),
+      ],
     );
     if (confirmed != true) return;
     await _historyService.deleteRecords(Set.from(_selectedForDeletion));
     if (!mounted) return;
     _exitManageMode();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text("已删除 $count 条记录")),
-    );
+    StatusSnackbar.success(context, "已删除 $count 条记录");
   }
 
   Future<void> _confirmClearAll() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("清空全部历史"),
-        content: const Text("确定清空所有历史预警记录？此操作不可撤销。"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text("取消"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text("清空", style: TextStyle(color: Colors.red)),
-          ),
-        ],
+    final scheme = Theme.of(context).colorScheme;
+    final confirmed = await A11yModalDialog.show<bool>(
+      context,
+      title: "清空全部历史",
+      content: const ResponsiveText(
+        "确定清空所有历史预警记录？此操作不可撤销。",
+        style: TextStyle(fontSize: 15),
       ),
+      actions: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const ResponsiveText("取消", style: TextStyle(fontSize: 15)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: const ResponsiveText("清空", style: TextStyle(fontSize: 15)),
+            ),
+          ],
+        ),
+      ],
     );
     if (confirmed != true) return;
     await _historyService.clear();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("已清空全部历史记录")),
-    );
+    StatusSnackbar.success(context, "已清空全部历史记录");
   }
 
   Widget _buildSummary(WarningHistoryPoint point) {
@@ -394,7 +461,10 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Widget _chip(String label, String value) {
     return Chip(
-      label: Text("$label：$value"),
+      label: ResponsiveText(
+        "$label：$value",
+        style: const TextStyle(fontSize: 13, height: 1.5),
+      ),
       visualDensity: VisualDensity.compact,
     );
   }
@@ -727,11 +797,17 @@ class _HistoryRecordDetailPageState extends State<HistoryRecordDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final points = _validPoints;
     final hasMultiple = points.length > 1;
 
     return Scaffold(
-      appBar: AppBar(title: Text("车次 ${widget.record.trainNo} 详情")),
+      appBar: AppBar(
+        title: ResponsiveText(
+          "车次 ${widget.record.trainNo} 详情",
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+      ),
       body: Column(
         children: [
           SizedBox(
@@ -755,24 +831,36 @@ class _HistoryRecordDetailPageState extends State<HistoryRecordDetailPage> {
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Row(
                 children: [
-                  IconButton(
+                  SemanticIconButton(
+                    tooltip: _isPlaying ? "暂停播放" : "播放历史动画",
+                    semanticLabel: _isPlaying
+                        ? "暂停当前的历史路径动画"
+                        : "开始播放历史路径动画，速度 10 倍",
                     onPressed: _isPlaying ? _pauseAnimation : _startAnimation,
-                    icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),
+                    icon: _isPlaying ? Icons.pause : Icons.play_arrow,
                   ),
-                  IconButton(
+                  SemanticIconButton(
+                    tooltip: "重置动画",
+                    semanticLabel: "停止并重置动画，显示完整路径",
                     onPressed: _resetAnimation,
-                    icon: const Icon(Icons.replay),
+                    icon: Icons.replay,
                   ),
-                  Text(
+                  ResponsiveText(
                     "${_currentIndex + 1} / ${points.length}",
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
                   ),
                   const Spacer(),
-                  Text(
-                    "速度：10x",
-                    style: TextStyle(
-                      color: Colors.grey.shade600,
-                      fontSize: 12,
+                  Semantics(
+                    label: '当前动画播放速度为 10 倍',
+                    child: ResponsiveText(
+                      "速度：10x",
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ],
@@ -787,16 +875,24 @@ class _HistoryRecordDetailPageState extends State<HistoryRecordDetailPage> {
                 final isCurrent = index == _currentIndex && _isPlaying;
                 return ListTile(
                   dense: true,
-                  leading: isCurrent
-                      ? const Icon(Icons.train, color: Colors.red)
-                      : const Icon(Icons.access_time, color: Colors.grey),
-                  title: Text(formatDateTime(point.receivedAt)),
-                  subtitle: Text(
+                  leading: SemanticIcon(
+                    isCurrent ? Icons.train : Icons.access_time,
+                    semanticLabel: isCurrent
+                        ? '当前位置'
+                        : '历史时刻 ${formatDateTime(point.receivedAt)}',
+                    color: isCurrent ? scheme.error : scheme.onSurfaceVariant,
+                  ),
+                  title: ResponsiveText(
+                    formatDateTime(point.receivedAt),
+                    style: const TextStyle(fontSize: 15),
+                  ),
+                  subtitle: ResponsiveText(
                     "强度：${point.signalStrength}  里程：${point.mileage}  线路：${point.line}\n"
                     "速度：${point.speed}  纬度：${point.latitude}  经度：${point.longitude}",
+                    style: const TextStyle(fontSize: 13),
                   ),
                   tileColor: isCurrent
-                      ? Colors.red.shade50
+                      ? scheme.errorContainer.withValues(alpha: 0.4)
                       : Colors.transparent,
                 );
               },

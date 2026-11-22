@@ -629,6 +629,16 @@ DateTime _serviceDayToDate(int day) =>
     DateTime.fromMillisecondsSinceEpoch(day * 86400000, isUtc: true)
         .add(const Duration(hours: 8));
 
+/// 动车组数据源的 startOffset / endOffset：当日 0 点起的秒数 → HH:mm
+/// （实测 42780 → 11:53，跨天按 24 小时取模）
+String _hmFromDayOffset(dynamic v) {
+  if (v is! int) return '';
+  final sec = v % 86400;
+  final h = sec ~/ 3600;
+  final m = (sec % 3600) ~/ 60;
+  return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
+}
+
 /// {prefix: 'G', number: 9418} → G9418
 String _joinTrainCode(dynamic tc) {
   if (tc is Map) {

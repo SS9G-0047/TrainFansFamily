@@ -1,19 +1,55 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:coordtransform/coordtransform.dart';
 import 'package:train_fans_family/utils/map_config.dart';
 import 'package:train_fans_family/widgets/maplibre_map.dart';
 
 import '../models/camera_position.dart' as cam_model;
 import '../services/camera_position_service.dart';
+import '../services/camera_position_share_service.dart';
 import '../services/native_image_service.dart';
 import '../services/native_location_service.dart';
-import 'native_image_picker_page.dart';
+import '../theme/responsive_text.dart';
 import '../utils/cross_file_image.dart';
-import 'package:coordtransform/coordtransform.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
+import '../widgets/status_snackbar.dart';
+import 'native_image_picker_page.dart';
+
+bool get _isMobilePlatform =>
+    defaultTargetPlatform == TargetPlatform.android ||
+    defaultTargetPlatform == TargetPlatform.iOS ||
+    defaultTargetPlatform == TargetPlatform.fuchsia;
+
+/// 分享 / 另存单个机位：移动端调系统分享，桌面端弹另存为对话框。
+Future<void> _sharePositionFromContext(
+  BuildContext context,
+  String positionId,
+) async {
+  final svc = CameraPositionShareService.instance;
+  try {
+    if (_isMobilePlatform) {
+      await svc.sharePosition(positionId: positionId);
+    } else {
+      final path = await svc.savePosition(positionId: positionId);
+      if (!context.mounted) return;
+      if (path != null) {
+        StatusSnackbar.success(context, "已保存：$path");
+      } else {
+        StatusSnackbar.warn(context, "已取消保存");
+      }
+    }
+  } catch (e) {
+    if (!context.mounted) return;
+    StatusSnackbar.error(context, "分享失败：$e");
+  }
+}
 
 class CameraPositionPage extends StatefulWidget {
   const CameraPositionPage({super.key});
@@ -53,6 +89,98 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     });
   }
 
+  bool get _isMobile =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.fuchsia;
+
+  Future<void> _shareAllAction() async {
+    final svc = CameraPositionShareService.instance;
+    try {
+      if (_isMobile) {
+        await svc.shareAll();
+      } else {
+        final path = await svc.saveAll();
+        if (!mounted) return;
+        if (path != null) {
+          StatusSnackbar.success(context, "已保存：$path");
+        } else {
+          StatusSnackbar.warn(context, "已取消保存");
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      StatusSnackbar.error(context, "分享失败：$e");
+    }
+  }
+
+  Future<void> _shareGroupAction(String groupId) async {
+    final svc = CameraPositionShareService.instance;
+    try {
+      if (_isMobile) {
+        await svc.shareGroup(groupId: groupId);
+      } else {
+        final path = await svc.saveGroup(groupId: groupId);
+        if (!mounted) return;
+        if (path != null) {
+          StatusSnackbar.success(context, "已保存：$path");
+        } else {
+          StatusSnackbar.warn(context, "已取消保存");
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      StatusSnackbar.error(context, "分享失败：$e");
+    }
+  }
+
+  Future<void> _importAction() async {
+    final svc = CameraPositionShareService.instance;
+    try {
+      final result = await svc.importFromDisk();
+      if (!mounted) return;
+      _reportImportResult(result, cancelMessage: "已取消选择文件");
+    } catch (e) {
+      if (!mounted) return;
+      StatusSnackbar.error(context, "导入失败：$e");
+    }
+  }
+
+  /// 桌面端：从剪贴板中的文件导入（Ctrl+V）。
+  Future<void> _pasteImportAction() async {
+    final svc = CameraPositionShareService.instance;
+    try {
+      final result = await svc.importFromClipboard();
+      if (!mounted) return;
+      _reportImportResult(result, cancelMessage: "未导入任何数据");
+    } catch (e) {
+      if (!mounted) return;
+      StatusSnackbar.error(context, "粘贴导入失败：$e");
+    }
+  }
+
+  void _reportImportResult(
+    CameraPositionImportResult? result, {
+    required String cancelMessage,
+  }) {
+    if (result == null) {
+      StatusSnackbar.warn(context, cancelMessage);
+      return;
+    }
+    if (!result.success) {
+      StatusSnackbar.error(context, result.errorMessage ?? "导入失败");
+      return;
+    }
+    if (result.totalGroups == 0 && result.totalPositions == 0) {
+      StatusSnackbar.warn(context, "文件中暂无数据");
+      return;
+    }
+    StatusSnackbar.success(
+      context,
+      "导入成功：新增 ${result.newGroups} 个分组、${result.newPositions} 个机位，更新 ${result.updatedGroups + result.updatedPositions} 个",
+    );
+  }
+
   Future<void> _deleteSelected() async {
     if (_selectedForDeletion.isEmpty) return;
     final count = _selectedForDeletion.length;
@@ -62,9 +190,7 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     if (!mounted) return;
     _selectedForDeletion.clear();
     setState(() => _manageMode = false);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text("已删除 $count 个机位")));
+    StatusSnackbar.success(context, "已删除 $count 个机位");
   }
 
   @override
@@ -79,14 +205,36 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(_manageMode
+        title: ResponsiveText(_manageMode
             ? "已选 ${_selectedForDeletion.length} 项"
             : "机位管理"),
         actions: [
-          IconButton(
-            tooltip: _manageMode ? "退出管理" : "管理",
+          SemanticIconButton(
+            icon: _manageMode ? Icons.close : Icons.manage_history,
+            tooltip: _manageMode ? "退出管理模式" : "进入管理模式",
+            semanticLabel: _manageMode ? "退出管理模式" : "进入管理模式",
             onPressed: _toggleManageMode,
-            icon: Icon(_manageMode ? Icons.close : Icons.manage_history),
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.share),
+            tooltip: "分享或导入机位",
+            onSelected: (value) {
+              if (value == 'share_all') _shareAllAction();
+              if (value == 'import') _importAction();
+              if (value == 'paste') _pasteImportAction();
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'share_all',
+                child: Text('分享全部机位'),
+              ),
+              const PopupMenuItem(value: 'import', child: Text('导入机位数据')),
+              if (!_isMobile)
+                const PopupMenuItem(
+                  value: 'paste',
+                  child: Text('粘贴导入（Ctrl+V）'),
+                ),
+            ],
           ),
         ],
       ),
@@ -94,7 +242,11 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.center,
                   children: [
                     TextButton(
                       onPressed: () => setState(_selectedForDeletion.clear),
@@ -105,7 +257,6 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
                             : "全选",
                       ),
                     ),
-                    const Spacer(),
                     FilledButton.icon(
                       onPressed: _selectedForDeletion.isEmpty
                           ? null
@@ -120,29 +271,25 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
               ),
             )
           : null,
-      body: ListView(
+      body: Focus(
+        autofocus: !_isMobile,
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                _pasteImportAction,
+            const SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                _pasteImportAction,
+          },
+          child: ListView(
               padding: const EdgeInsets.all(12),
               children: [
                 _buildNoPositionRow(),
                 _buildRootDropTarget(setState),
                 if (_service.positions.isEmpty && _service.groups.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 24),
-                    child: Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.touch_app, size: 48, color: Colors.grey),
-                          const SizedBox(height: 12),
-                          const Text("暂无机位"),
-                          const SizedBox(height: 8),
-                          const Text(
-                            '长按上方「根目录」可添加机位或地区组',
-                            style: TextStyle(color: Colors.grey),
-                          ),
-                        ],
-                      ),
-                    ),
+                  A11yEmptyState(
+                    icon: Icons.touch_app,
+                    title: "暂无机位",
+                    description: "长按上方「根目录」可添加机位或地区组",
                   ),
                 ...rootGroups.map(
                   (group) => _buildPositionTreeNode(
@@ -156,6 +303,8 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
                   _buildUngroupedPositionTree(setState),
               ],
             ),
+        ),
+      ),
     );
   }
 
@@ -188,23 +337,28 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
         }),
       );
     }
-    return ListTile(
-      title: Text(item.name),
-      subtitle: Text(_formatLineSubtitle(item)),
-      tileColor: Colors.transparent,
-      onTap: () => _openDetail(item),
+    return Builder(
+      builder: (tileContext) => ListTile(
+        title: Text(item.name),
+        subtitle: Text(_formatLineSubtitle(item)),
+        tileColor: Colors.transparent,
+        onTap: () => _openDetail(item),
+        onLongPress: () => _showPositionContextMenu(tileContext, item),
+      ),
     );
   }
 
   Widget _buildNoPositionRow() {
     final noPosition = _service.currentPositionId == null;
+    final cs = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         dense: true,
-        leading: Icon(
+        leading: SemanticIcon(
           noPosition ? Icons.check_circle : Icons.circle_outlined,
-          color: noPosition ? Colors.green : Colors.grey,
+          semanticLabel: noPosition ? "不选择机位已启用" : "不选择机位未启用",
+          color: noPosition ? cs.primary : cs.onSurfaceVariant,
         ),
         title: const Text("不选择机位"),
         subtitle: const Text("预警不受机位限制"),
@@ -353,6 +507,7 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     Set<String> expandedGroupIds,
     void Function(void Function()) setSheetState,
   ) {
+    final cs = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
       child: Builder(
@@ -366,12 +521,25 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
               Expanded(child: Text(group.name)),
             ],
           ),
-          trailing: Text(
-            expanded ? '折叠' : '展开',
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                expanded ? '折叠' : '展开',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.share, size: 18),
+                tooltip: '分享此分组',
+                onSelected: (_) => _shareGroupAction(group.id),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'share', child: Text('分享此分组')),
+                ],
+              ),
+            ],
           ),
           tileColor: Colors.transparent,
           onTap: () {
@@ -480,11 +648,62 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     );
   }
 
+  /// 长按机位弹出菜单：分享此机位 / 编辑。
+  Future<void> _showPositionContextMenu(
+    BuildContext tileContext,
+    cam_model.CameraPosition item,
+  ) async {
+    final renderBox = tileContext.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final offset = renderBox.localToGlobal(Offset.zero);
+    final size = renderBox.size;
+    final screenWidth = MediaQuery.of(context).size.width;
+
+    final result = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        offset.dx,
+        offset.dy + size.height,
+        screenWidth - offset.dx - size.width,
+        0,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'share_position',
+          child: Row(
+            children: [
+              const Icon(Icons.share, size: 20),
+              const SizedBox(width: 8),
+              Text('分享「${item.name}」'),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'edit_position',
+          child: const Row(
+            children: [
+              Icon(Icons.edit, size: 20),
+              SizedBox(width: 8),
+              Text('编辑机位'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || result == null) return;
+    if (result == 'share_position') {
+      await _sharePositionFromContext(context, item.id);
+    } else if (result == 'edit_position') {
+      await _openEditor(position: item);
+    }
+  }
+
   /// 长按分组弹出右键菜单：添加机位 / 添加子组。
   Future<void> _showGroupContextMenu(
     BuildContext renderObjectContext,
     cam_model.CameraPositionGroup? group,
   ) async {
+    final cs = Theme.of(context).colorScheme;
     final renderBox = renderObjectContext.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final offset = renderBox.localToGlobal(Offset.zero);
@@ -521,12 +740,22 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
             ],
           ),
         ),
+        PopupMenuItem(
+          value: 'share_group',
+          child: Row(
+            children: [
+              const Icon(Icons.share, size: 20),
+              const SizedBox(width: 8),
+              Text(group == null ? '分享全部机位' : '分享「$groupName」'),
+            ],
+          ),
+        ),
         if (group != null)
           PopupMenuItem(
             value: 'delete_group',
             child: Row(
               children: [
-                const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                Icon(Icons.delete_outline, size: 20, color: cs.error),
                 const SizedBox(width: 8),
                 Text('删除「$groupName」'),
               ],
@@ -539,6 +768,12 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
       await _openEditor(groupId: group?.id);
     } else if (result == 'add_subgroup') {
       await _showAddSubGroupDialog(group?.id ?? '');
+    } else if (result == 'share_group') {
+      if (group == null) {
+        await _shareAllAction();
+      } else {
+        await _shareGroupAction(group.id);
+      }
     } else if (result == 'delete_group' && group != null) {
       await _confirmDeleteGroup(group);
     }
@@ -547,25 +782,27 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
   Future<void> _confirmDeleteGroup(cam_model.CameraPositionGroup group) async {
     final childCount = _service.childGroupsOf(group.id).length +
         _service.positionsInGroup(group.id).length;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('删除「${group.name}」'),
-        content: Text(childCount > 0
-            ? '该组包含 $childCount 个子项，删除后子项将移至根目录。确认删除？'
-            : '确认删除该地区组？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+    final cs = Theme.of(context).colorScheme;
+    final confirmed = await A11yModalDialog.show<bool>(
+      context,
+      title: '删除「${group.name}」',
+      content: ResponsiveText(childCount > 0
+          ? '该组包含 $childCount 个子项，删除后子项将移至根目录。确认删除？'
+          : '确认删除该地区组？'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: FilledButton.styleFrom(
+            backgroundColor: cs.error,
+            foregroundColor: cs.onError,
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+          child: const Text('删除'),
+        ),
+      ],
     );
     if (confirmed == true) {
       await _service.deleteGroup(group.id);
@@ -577,38 +814,36 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     final nameController = TextEditingController();
     final parentName =
         parentGroupId.isEmpty ? '根目录' : _service.groupDisplayName(parentGroupId);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('在「$parentName」中添加子组'),
-        content: TextField(
-          controller: nameController,
-          decoration: const InputDecoration(
-            labelText: '子组名称',
-            border: OutlineInputBorder(),
-          ),
-          autofocus: true,
-          onSubmitted: (value) {
-            final name = value.trim();
-            if (name.isEmpty) return;
-            Navigator.pop(dialogContext, name);
-          },
+    final result = await A11yModalDialog.show<String>(
+      context,
+      title: '在「$parentName」中添加子组',
+      content: TextField(
+        controller: nameController,
+        decoration: const InputDecoration(
+          labelText: '子组名称',
+          border: OutlineInputBorder(),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final name = nameController.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(dialogContext, name);
-            },
-            child: const Text('添加'),
-          ),
-        ],
+        autofocus: true,
+        onSubmitted: (value) {
+          final name = value.trim();
+          if (name.isEmpty) return;
+          Navigator.pop(context, name);
+        },
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final name = nameController.text.trim();
+            if (name.isEmpty) return;
+            Navigator.pop(context, name);
+          },
+          child: const Text('添加'),
+        ),
+      ],
     );
     // 延迟 dispose，避免对话框退出动画期间 TextField 访问已释放的 controller
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -628,9 +863,7 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
     } catch (e, st) {
       debugPrint('saveGroup error: $e\n$st');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('添加子组失败: $e')),
-        );
+        StatusSnackbar.error(context, '添加子组失败：$e');
       }
       return;
     }
@@ -700,15 +933,16 @@ class _GroupBrowserPageState extends State<GroupBrowserPage> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text("选择地区组"),
-          leading: IconButton(
+          leading: SemanticIconButton(
+            icon: Icons.arrow_back,
             tooltip: "返回",
-            icon: const Icon(Icons.arrow_back),
+            semanticLabel: "返回并保持当前选择",
             onPressed: () => Navigator.pop(context, _selectedId),
           ),
           actions: [
-            TextButton(
+            FilledButton.tonal(
               onPressed: () => Navigator.pop(context, _selectedId),
-              child: const Text("确定", style: TextStyle(color: Colors.white)),
+              child: const Text("确定"),
             ),
           ],
         ),
@@ -745,9 +979,10 @@ class _GroupBrowserPageState extends State<GroupBrowserPage> {
     final expanded = _expanded.contains(group.id);
     final trailing = childGroups.isEmpty
         ? null
-        : IconButton(
-            tooltip: expanded ? "折叠" : "展开",
-            icon: Icon(expanded ? Icons.expand_more : Icons.chevron_right),
+        : SemanticIconButton(
+            icon: expanded ? Icons.expand_more : Icons.chevron_right,
+            tooltip: expanded ? "折叠子组" : "展开子组",
+            semanticLabel: expanded ? "折叠子组" : "展开子组",
             onPressed: () => setState(() {
               if (expanded) {
                 _expanded.remove(group.id);
@@ -953,13 +1188,14 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
           ),
           if (defaultTargetPlatform != TargetPlatform.windows) ...[
             const SizedBox(height: 16),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Expanded(
-                  child: Text(
-                    "机位图片",
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                  ),
+                const Text(
+                  "机位图片",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 TextButton.icon(
                   onPressed: _pickFromGallery,
@@ -1078,6 +1314,7 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
                     ),
                   ),
                   IconButton(
+                    tooltip: "删除此线路",
                     onPressed: _lineControllers.length == 1
                         ? null
                         : () {
@@ -1114,9 +1351,7 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
     final location = await NativeLocationService.instance.getCurrentLocation();
     if (!mounted) return;
     if (location == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text("定位失败，请确认定位权限和系统定位已开启")));
+      StatusSnackbar.warn(context, "定位失败，请确认定位权限和系统定位已开启");
       return;
     }
     setState(() {
@@ -1161,9 +1396,7 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
           .requestCameraPermission();
       if (!mounted) return;
       if (!granted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text("没有相机权限，请授权后重试")));
+        StatusSnackbar.warn(context, "没有相机权限，请授权后重试");
         return;
       }
       final path = await NativeImageService.instance.takePhotoToAppData();
@@ -1171,9 +1404,7 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
       setState(() => _imagePaths = [..._imagePaths, path]);
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("拍摄失败：$error")));
+      StatusSnackbar.error(context, "拍摄失败：$error");
     }
   }
 
@@ -1182,9 +1413,7 @@ class _CameraPositionEditorPageState extends State<CameraPositionEditorPage> {
     final latitude = double.tryParse(_latitudeController.text.trim());
     final longitude = double.tryParse(_longitudeController.text.trim());
     if (name.isEmpty || latitude == null || longitude == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text("名称和位置不能为空")));
+      StatusSnackbar.warn(context, "名称和位置不能为空");
       return;
     }
 
@@ -1238,6 +1467,74 @@ class _SimpleMapPickPageState extends State<SimpleMapPickPage> {
   /// 选中的点（WGS-84），用于存储和返回。
   late LatLng _selectedPoint;
 
+  // —— 点击选点兜底 ——
+  // 选点原本完全依赖 WebView 内部 JS 派发的 tap 事件；部分机型 / 内核
+  // （Android 的 GeckoView）在触摸结束时不派发 DOM click，导致点击地图
+  // 毫无反应。这里用 Flutter 侧指针事件兜底：若短时间内没有收到 JS 的
+  // tap，就用地图当前中心 / 缩放自行做 Web Mercator 反投影。
+  Offset? _tapDownPosition;
+  DateTime? _tapDownTime;
+  DateTime? _lastJsTapAt;
+
+  /// MapLibre 默认瓦片尺寸为 512。
+  static const double _mapTileSize = 512.0;
+
+  Offset _projectToWorld(LatLng point, double zoom) {
+    final size = _mapTileSize * math.pow(2, zoom).toDouble();
+    final x = (point.longitude + 180) / 360 * size;
+    final sinLat =
+        math.sin(point.latitude * math.pi / 180).clamp(-0.9999, 0.9999);
+    final y = (0.5 - math.log((1 + sinLat) / (1 - sinLat)) / (4 * math.pi)) *
+        size;
+    return Offset(x.toDouble(), y.toDouble());
+  }
+
+  LatLng _unprojectFromWorld(Offset world, double zoom) {
+    final size = _mapTileSize * math.pow(2, zoom).toDouble();
+    final lng = world.dx / size * 360 - 180;
+    final n = math.pi - 2 * math.pi * world.dy / size;
+    final lat =
+        180 / math.pi * math.atan(0.5 * (math.exp(n) - math.exp(-n)));
+    return LatLng(lat.toDouble(), lng.toDouble());
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _tapDownPosition = event.position;
+    _tapDownTime = DateTime.now();
+  }
+
+  void _handlePointerUp(PointerUpEvent event, Size mapSize) {
+    final start = _tapDownPosition;
+    final startTime = _tapDownTime;
+    _tapDownPosition = null;
+    _tapDownTime = null;
+    if (start == null || startTime == null) return;
+    // 拖动 / 长按不视为选点
+    if ((event.position - start).distance > 12) return;
+    if (DateTime.now().difference(startTime) > const Duration(milliseconds: 500)) {
+      return;
+    }
+    // JS 已经上报过 tap（更精确），不再重复处理
+    final lastJs = _lastJsTapAt;
+    if (lastJs != null &&
+        DateTime.now().difference(lastJs) < const Duration(milliseconds: 400)) {
+      return;
+    }
+    final zoom = _mapController.zoom;
+    if (zoom <= 0) return;
+
+    // 地图内部坐标是 GCJ-02，center 直接就是 GCJ-02
+    final center = _mapController.center;
+    final centerWorld = _projectToWorld(center, zoom);
+    final local = event.localPosition;
+    final tapWorld = centerWorld +
+        Offset(local.dx - mapSize.width / 2, local.dy - mapSize.height / 2);
+    final gcj = _unprojectFromWorld(tapWorld, zoom);
+    setState(() {
+      _selectedPoint = gcj02ToWgs84(gcj.latitude, gcj.longitude);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1275,16 +1572,29 @@ class _SimpleMapPickPageState extends State<SimpleMapPickPage> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: MapLibreMapWidget(
-                    initialCenter: wgs84ToGcj02(39.9042, 116.4074),
-                    initialZoom: 17,
-                    markers: _markers,
-                    controller: _mapController,
-                    onMapTap: (point) {
-                      setState(() => _selectedPoint = gcj02ToWgs84(
-                            point.latitude,
-                            point.longitude,
-                          ));
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final mapSize = Size(
+                        constraints.maxWidth,
+                        constraints.maxHeight,
+                      );
+                      return Listener(
+                        onPointerDown: _handlePointerDown,
+                        onPointerUp: (e) => _handlePointerUp(e, mapSize),
+                        child: MapLibreMapWidget(
+                          initialCenter: wgs84ToGcj02(39.9042, 116.4074),
+                          initialZoom: 17,
+                          markers: _markers,
+                          controller: _mapController,
+                          onMapTap: (point) {
+                            _lastJsTapAt = DateTime.now();
+                            setState(() => _selectedPoint = gcj02ToWgs84(
+                                  point.latitude,
+                                  point.longitude,
+                                ));
+                          },
+                        ),
+                      );
                     },
                   ),
                 ),
@@ -1446,7 +1756,16 @@ class _CameraPositionDetailPageState extends State<CameraPositionDetailPage> {
         ? null
         : _service.groupDisplayName(position.groupId);
     return Scaffold(
-      appBar: AppBar(title: Text(position.name)),
+      appBar: AppBar(
+        title: Text(position.name),
+        actions: [
+          SemanticIconButton(
+            icon: Icons.share,
+            tooltip: '分享此机位',
+            onPressed: () => _sharePositionFromContext(context, position.id),
+          ),
+        ],
+      ),
       body: ListView(
         children: [
           _buildMap(position),
@@ -1551,12 +1870,13 @@ class _CameraPositionDetailPageState extends State<CameraPositionDetailPage> {
   }
 
   Widget _infoRow(IconData icon, String label, String value) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: Colors.grey),
+          Icon(icon, size: 18, color: cs.onSurfaceVariant),
           const SizedBox(width: 8),
           Text("$label：", style: const TextStyle(fontWeight: FontWeight.bold)),
           Expanded(child: Text(value)),
@@ -1578,13 +1898,9 @@ class _CameraPositionDetailPageState extends State<CameraPositionDetailPage> {
                   final error = await _service.setCurrentPosition(position.id);
                   if (!mounted) return;
                   if (error != null) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(error)),
-                    );
+                    StatusSnackbar.error(context, error);
                   } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("已设为当前机位")),
-                    );
+                    StatusSnackbar.success(context, "已设为当前机位");
                   }
                 },
                 icon: const Icon(Icons.radio_button_checked),
@@ -1681,15 +1997,13 @@ class _CameraPositionDetailPageState extends State<CameraPositionDetailPage> {
                   leading: const Icon(Icons.navigation),
                   title: Text(option.name),
                   onTap: () async {
-                    final messenger = ScaffoldMessenger.of(context);
                     Navigator.pop(context);
                     final ok = await launchUrl(
                       option.uri,
                       mode: LaunchMode.externalApplication,
                     );
                     if (!ok) {
-                      messenger
-                          .showSnackBar(SnackBar(content: Text("无法打开${option.name}")));
+                      StatusSnackbar.error(context, "无法打开${option.name}");
                     }
                   },
                 ),
@@ -1711,22 +2025,20 @@ class _CameraPositionDetailPageState extends State<CameraPositionDetailPage> {
   }
 
   Future<void> _confirmDelete(cam_model.CameraPosition position) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("删除机位"),
-        content: Text("确定要删除「${position.name}」吗？"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text("取消"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text("删除"),
-          ),
-        ],
-      ),
+    final confirmed = await A11yModalDialog.show<bool>(
+      context,
+      title: "删除机位",
+      content: ResponsiveText("确定要删除「${position.name}」吗？"),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text("取消"),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text("删除"),
+        ),
+      ],
     );
     if (confirmed != true) return;
     await _service.deletePosition(position.id);

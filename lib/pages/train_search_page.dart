@@ -24,14 +24,14 @@
 //                每行含：电报码 / 到发时刻 / 正晚点 / 里程 / 停靠时长
 //                顶部含：最近担当的动车组（动车，可有多组）或车型（普速）
 //   3. 车组号  : CR400AF-2031 / CRH2A-2001 / G83，交路 + 配属档案
-//                数据源：车组号交路源 + 动车组数据源（地址见 AppEndpoints）
-//                ⚠️ 车次与车组号在车组号交路源上是两个不同接口：
-//                   GET /emu/{车组号}   → 该车组担当过哪些车次
-//                   GET /train/{车次}   → 该车次近期用过哪些车组
+//                数据源：OpenCRHTracker（地址见 AppEndpoints.crhBase）
+//                ⚠️ 车次与车组号是两个不同接口：
+//                   GET /api/v2/history/emu/{车组号}    → 该车组担当过哪些车次
+//                   GET /api/v2/history/train/{车次}    → 该车次近期用过哪些车组
 //                本文件按关键词自动选路（_classifyEmuKeyword）：
 //                   G83 / 1461 这类 → 车次；CR/CRH 开头 → 车组号；
 //                   判不出来就两条都打。车次路线拿到车组号后，
-//                   再并发补动车组数据源的历史与配属（最多 5 组）。
+//                   再并发补配属档案（最多 5 组）。
 //   4. 车站    : 某站当日大屏（站台 / 到发时刻 / 参考车型）
 //                数据源：动车组数据源；点击车次直接进「车次」同款时刻表页
 //   5. 普速    : 车厢配属 / 机车配属（地址见 AppEndpoints）
@@ -89,8 +89,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
-import '../services/app_settings_service.dart';
 import '../config/app_endpoints.dart';
+import '../services/app_settings_service.dart';
+import '../theme/responsive_text.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
+import '../widgets/status_snackbar.dart';
 
 part '../services/train_search/train_search_models.dart';
 part '../services/train_search/train_search_api.dart';
@@ -336,12 +340,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
               );
               if (mounted) {
                 setState(() => _stationTrains = list);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('大屏数据源不可用，已回退 12306：$boardErr'),
-                    duration: const Duration(seconds: 4),
-                  ),
-                );
+                StatusSnackbar.warn(context, '大屏数据源不可用，已回退 12306：$boardErr');
               }
             } catch (_) {
               throw Exception('$boardErr\n（12306 回退同样失败）');
@@ -393,12 +392,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       if (mounted) setState(() => _boardResult = more);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('加载更多失败：${_cleanErr(e)}'),
-            duration: const Duration(seconds: 3),
-          ),
-        );
+        StatusSnackbar.error(context, '加载更多失败：${_cleanErr(e)}');
       }
     } finally {
       if (mounted) setState(() => _boardLoadingMore = false);
@@ -460,7 +454,10 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   Widget _buildFilterRow() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           FilterChip(
             label: const Text('只看高铁动车'),
@@ -468,7 +465,6 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
             selected: _onlyHighSpeed,
             onSelected: (v) => setState(() => _onlyHighSpeed = v),
           ),
-          const SizedBox(width: 8),
           FilterChip(
             label: const Text('只看有票'),
             visualDensity: VisualDensity.compact,
@@ -507,39 +503,24 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   }
 
   Widget _buildModeSwitch() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: SegmentedButton<_SearchMode>(
-        segments: const <ButtonSegment<_SearchMode>>[
-          ButtonSegment(
-            value: _SearchMode.stationToStation,
-            icon: Icon(Icons.swap_horiz),
-            label: Text('站-站'),
-          ),
-          ButtonSegment(
-            value: _SearchMode.trainNo,
-            icon: Icon(Icons.train),
-            label: Text('车次'),
-          ),
-          ButtonSegment(
-            value: _SearchMode.emuNo,
-            icon: Icon(Icons.directions_railway),
-            label: Text('车组号'),
-          ),
-          ButtonSegment(
-            value: _SearchMode.station,
-            icon: Icon(Icons.place),
-            label: Text('车站'),
-          ),
-          ButtonSegment(
-            value: _SearchMode.ordinary,
-            icon: Icon(Icons.railway_alert),
-            label: Text('普速'),
-          ),
-        ],
-        selected: <_SearchMode>{_mode},
-        onSelectionChanged: (s) => setState(() {
+    // 统一的 mode 元数据（图标 & label），避免 ButtonSegment.icon 类型 cast
+    final info = <_SearchMode, ({IconData icon, String label})>{
+      _SearchMode.stationToStation: (icon: Icons.swap_horiz, label: '站-站'),
+      _SearchMode.trainNo: (icon: Icons.train, label: '车次'),
+      _SearchMode.emuNo: (icon: Icons.directions_railway, label: '车组号'),
+      _SearchMode.station: (icon: Icons.place, label: '车站'),
+      _SearchMode.ordinary: (icon: Icons.railway_alert, label: '普速'),
+    };
+
+    final segments = info.entries.map((e) {
+      return ButtonSegment<_SearchMode>(
+        value: e.key,
+        icon: Icon(e.value.icon),
+        label: Text(e.value.label),
+      );
+    }).toList();
+
+    void onChanged(Set<_SearchMode> s) => setState(() {
           _mode = s.first;
           _error = null;
           _notice = '';
@@ -550,29 +531,65 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
           _psCarResult = null;
           _psLocoResult = null;
           _boardResult = null;
-          // 换了查询方式 = 回到「还没查」的状态，之前的标记不该留着
           _queried.clear();
-        }),
-      ),
+        });
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow = constraints.maxWidth < 420;
+        if (!narrow) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: SegmentedButton<_SearchMode>(
+              segments: segments,
+              selected: <_SearchMode>{_mode},
+              onSelectionChanged: onChanged,
+            ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: info.entries.map((e) {
+              final selected = _mode == e.key;
+              return OutlinedButton.icon(
+                onPressed: () => onChanged({e.key}),
+                icon: Icon(e.value.icon, size: 16),
+                label: Text(e.value.label),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: selected
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : null,
+                  foregroundColor: selected
+                      ? Theme.of(context).colorScheme.onPrimaryContainer
+                      : Theme.of(context).colorScheme.onSurface,
+                  visualDensity: VisualDensity.compact,
+                ),
+              );
+            }).toList(),
+          ),
+        );
+      },
     );
   }
 
   Widget _buildDateRow() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           OutlinedButton.icon(
             onPressed: _pickDate,
             icon: const Icon(Icons.calendar_month, size: 18),
             label: Text(_fmtCn(_date)),
           ),
-          const SizedBox(width: 8),
           _quickChip('今天', 0),
-          const SizedBox(width: 6),
           _quickChip('明天', 1),
-          const SizedBox(width: 6),
           _quickChip('后天', 2),
         ],
       ),
@@ -608,9 +625,10 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: IconButton(
-                  icon: const Icon(Icons.swap_horiz),
-                  tooltip: '交换',
+                child: SemanticIconButton(
+                  icon: Icons.swap_horiz,
+                  tooltip: '交换出发站与到达站',
+                  semanticLabel: '交换出发站与到达站',
                   onPressed: () {
                     final t = _fromCtrl.text;
                     _fromCtrl.text = _toCtrl.text;
@@ -965,9 +983,16 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
 
   Widget _center(Widget child) => Center(child: child);
 
-  Widget _empty(String text) => Center(
-        child: Text(text, style: const TextStyle(color: Colors.grey)),
-      );
+  Widget _empty(String text) {
+    final cs = Theme.of(context).colorScheme;
+    return Center(
+      child: ResponsiveText(
+        text,
+        style: TextStyle(color: cs.onSurfaceVariant),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
 
   /// 站-站「查过了，但当天确实没车」的空态。
   ///
@@ -986,22 +1011,27 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.train_outlined, size: 40, color: cs.onSurfaceVariant),
+            SemanticIcon(
+              Icons.train_outlined,
+              semanticLabel: '无车次状态',
+              color: cs.onSurfaceVariant,
+              size: 40,
+            ),
             const SizedBox(height: 10),
             if (hasPair)
-              Text(
+              ResponsiveText(
                 '$from → $to',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                     fontSize: 15, fontWeight: FontWeight.w600),
               ),
             const SizedBox(height: 4),
-            Text(
+            ResponsiveText(
               '${_fmtCn(_date)} 没有查到车次',
               style: const TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
-            Text(
+            ResponsiveText(
               '· 该日期可能超出预售期（12306 通常预售 15 天）\n'
               '· 两站之间可能没有直达列车，试试分段中转\n'
               '· 也可以换个日期再查',
@@ -1268,9 +1298,8 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         const Padding(
           padding: EdgeInsets.all(8),
           child: Text(
-            '数据来源 rail.re（Arnie97/moerail）与 '
-            'OpenCRHTracker（lihugang/OpenCRHTracker），'
-            '均为社区维护，仅供参考。',
+            '交路与配属档案均来自 OpenCRHTracker'
+            '（lihugang/OpenCRHTracker），社区维护，仅供参考。',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 11, color: Colors.grey),
           ),
@@ -1325,9 +1354,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   }
 
   void _psToast(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
-    );
+    StatusSnackbar.info(context, msg);
   }
 
   /// 列表共用的「加载更多 / 到底了 / 加载失败」尾部
@@ -1935,8 +1962,8 @@ class _StationInputState extends State<_StationInput> {
 
 /// 车组号 / 车次担当查询页。
 ///
-/// 注意：这里**不按日期过滤**——车组担当来自车组号交路源 / 动车组数据源的
-/// 历史记录，数据源本身也不接受日期参数，硬套日期只会让结果看起来是空的。
+/// 注意：这里**不按日期过滤**——车组担当来自 OpenCRHTracker 的
+/// 历史记录，页面不传日期参数，硬套日期只会让结果看起来是空的。
 class _EmuSearchPage extends StatefulWidget {
   /// 进入即查询的关键词（外部点车组号跳转时带上）
   final String initialKeyword;
@@ -2032,9 +2059,10 @@ class _EmuSearchPageState extends State<_EmuSearchPage> {
       appBar: AppBar(
         title: const Text('车组号查询'),
         actions: <Widget>[
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          SemanticIconButton(
+            icon: Icons.refresh,
             tooltip: '忽略缓存重新查询',
+            semanticLabel: '忽略缓存重新查询',
             onPressed: _loading ? null : () => _load(force: true),
           ),
         ],
@@ -2062,8 +2090,10 @@ class _EmuSearchPageState extends State<_EmuSearchPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       )
-                    : IconButton(
-                        icon: const Icon(Icons.search),
+                    : SemanticIconButton(
+                        icon: Icons.search,
+                        tooltip: '查询车组号或车次',
+                        semanticLabel: '执行查询',
                         onPressed: _load,
                       ),
               ),
@@ -2296,9 +2326,7 @@ class _PsSearchPageState extends State<_PsSearchPage> {
   }
 
   void _toast(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
-    );
+    StatusSnackbar.info(context, msg);
   }
 
   @override
@@ -2309,9 +2337,10 @@ class _PsSearchPageState extends State<_PsSearchPage> {
       appBar: AppBar(
         title: const Text('普速配属查询'),
         actions: <Widget>[
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          SemanticIconButton(
+            icon: Icons.refresh,
             tooltip: '忽略缓存重新查询',
+            semanticLabel: '忽略缓存重新查询',
             onPressed: _loading ? null : () => _load(force: true),
           ),
         ],
@@ -2387,8 +2416,10 @@ class _PsSearchPageState extends State<_PsSearchPage> {
                                     CircularProgressIndicator(strokeWidth: 2),
                               ),
                             )
-                          : IconButton(
-                              icon: const Icon(Icons.search),
+                          : SemanticIconButton(
+                              icon: Icons.search,
+                              tooltip: isCar ? '查询车厢配属' : '查询机车配属',
+                              semanticLabel: '执行查询',
                               onPressed: _load,
                             ),
                     ),
@@ -2775,19 +2806,22 @@ class _TrainDetailPageState extends State<_TrainDetailPage> {
       appBar: AppBar(
         title: Text('${widget.trainCode}　${_fmtCn(_date)}'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.chevron_left),
+          SemanticIconButton(
+            icon: Icons.chevron_left,
             tooltip: '前一天',
+            semanticLabel: '切换到前一天的经停时刻表',
             onPressed: _canPrev ? () => _shiftDay(-1) : null,
           ),
-          IconButton(
-            icon: const Icon(Icons.chevron_right),
+          SemanticIconButton(
+            icon: Icons.chevron_right,
             tooltip: '后一天',
+            semanticLabel: '切换到后一天的经停时刻表',
             onPressed: _canNext ? () => _shiftDay(1) : null,
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          SemanticIconButton(
+            icon: Icons.refresh,
             tooltip: '忽略缓存重新加载',
+            semanticLabel: '忽略缓存重新加载',
             onPressed: _loading ? null : () => _load(forceRefresh: true),
           ),
         ],
@@ -2798,23 +2832,13 @@ class _TrainDetailPageState extends State<_TrainDetailPage> {
             return const Center(child: CircularProgressIndicator());
           }
           if (_error != null) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline,
-                        size: 40, color: Colors.redAccent),
-                    const SizedBox(height: 8),
-                    Text(_error!, textAlign: TextAlign.center),
-                    const SizedBox(height: 12),
-                    FilledButton.tonal(
-                      onPressed: () => _load(forceRefresh: true),
-                      child: const Text('重试'),
-                    ),
-                  ],
-                ),
+            return A11yEmptyState(
+              icon: Icons.error_outline,
+              title: '加载失败',
+              description: _error!,
+              actionButton: FilledButton.tonal(
+                onPressed: () => _load(forceRefresh: true),
+                child: const Text('重试'),
               ),
             );
           }

@@ -3,6 +3,8 @@ import '../models/ble_warning_message.dart';
 import '../services/app_settings_service.dart';
 import '../services/lock_screen_overlay.dart';
 import '../services/tts_service.dart';
+import '../widgets/a11y.dart';
+import '../widgets/status_snackbar.dart';
 
 class SettingPage extends StatefulWidget {
   const SettingPage({super.key});
@@ -38,11 +40,12 @@ class _SettingPageState extends State<SettingPage> {
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          SwitchListTile(
+          A11ySectionHeader(title: "浮窗与通知", leadingIcon: Icons.picture_in_picture_alt),
+          A11ySwitchListTile(
             value: _settings.floatingOverlayEnabled,
-            title: const Text("浮窗开关"),
-            subtitle: const Text("关闭后不显示桌面悬浮球、信息浮窗和锁屏预警页"),
-            secondary: const Icon(Icons.picture_in_picture_alt),
+            title: "浮窗开关",
+            subtitle: "关闭后不显示桌面悬浮球、信息浮窗和锁屏预警页",
+            secondaryIcon: Icons.picture_in_picture_alt,
             onChanged: (value) async {
               await _settings.setFloatingOverlayEnabled(value);
               if (!value) {
@@ -50,42 +53,42 @@ class _SettingPageState extends State<SettingPage> {
               }
             },
           ),
-          const Divider(height: 1),
-          SwitchListTile(
+          A11ySwitchListTile(
             value: _settings.homeWarningEnabled,
-            title: const Text("主页显示开关"),
-            subtitle: const Text("控制首页顶部实时行车预警信息卡片是否显示"),
-            secondary: const Icon(Icons.home),
+            title: "主页显示开关",
+            subtitle: "控制首页顶部实时行车预警信息卡片是否显示",
+            secondaryIcon: Icons.home,
             onChanged: (value) async {
               await _settings.setHomeWarningEnabled(value);
             },
           ),
-          const Divider(height: 1),
-          SwitchListTile(
+          A11ySwitchListTile(
             value: _settings.voiceBroadcastEnabled,
-            title: const Text("语音播报开关"),
-            subtitle: const Text("来车时嘟嘟嘟 + 方向/列车/接近语音播报\n上行男声，下行女声"),
-            secondary: const Icon(Icons.notifications_active),
+            title: "语音播报开关",
+            subtitle: "来车时嘟嘟嘟 + 方向/列车/接近语音播报\n上行男声，下行女声",
+            secondaryIcon: Icons.notifications_active,
             onChanged: (value) async {
               await _settings.setVoiceBroadcastEnabled(value);
             },
           ),
-          const Divider(height: 1),
-          SwitchListTile(
+          const SizedBox(height: 8),
+          A11ySectionHeader(title: "外观", leadingIcon: Icons.brightness_6),
+          A11ySwitchListTile(
             value: _settings.followSystemTheme,
-            title: const Text("跟随系统深浅模式"),
-            subtitle: const Text("关闭后固定使用亮色模式"),
-            secondary: const Icon(Icons.brightness_6),
+            title: "跟随系统深浅模式",
+            subtitle: "关闭后固定使用亮色模式",
+            secondaryIcon: Icons.brightness_6,
             onChanged: (value) async {
               await _settings.setFollowSystemTheme(value);
             },
           ),
-          const Divider(height: 1),
+          const SizedBox(height: 8),
+          A11ySectionHeader(title: "语音试听", leadingIcon: Icons.volume_up),
           ListTile(
             leading: const Icon(Icons.volume_up),
             title: const Text("语音播报复试"),
             subtitle: const Text("点击试听来车语音播报效果"),
-            trailing: TextButton(
+            trailing: TextButton.icon(
               onPressed: () {
                 TtsService.instance.speakWarning(
                   BleWarningMessage(
@@ -99,8 +102,10 @@ class _SettingPageState extends State<SettingPage> {
                     receivedAt: DateTime.now(),
                   ),
                 );
+                StatusSnackbar.info(context, "正在播报试听语音…");
               },
-              child: const Text("试听"),
+              icon: const Icon(Icons.play_arrow),
+              label: const Text("试听"),
             ),
           ),
         ],

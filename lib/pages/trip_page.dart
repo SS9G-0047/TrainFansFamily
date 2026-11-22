@@ -4,7 +4,10 @@ import 'package:train_fans_family/widgets/maplibre_map.dart';
 
 import '../models/trip_record.dart';
 import '../services/trip_service.dart';
+import '../theme/responsive_text.dart';
 import '../utils/map_config.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
 import 'trip_history_page.dart';
 
 class TripPage extends StatefulWidget {
@@ -95,12 +98,12 @@ class _TripPageState extends State<TripPage> {
         final gcjPoints = wgs84ListToGcj02(wgsPoints);
         _polylines.add(MapPolyline(
           points: gcjPoints,
-          color: const Color(0xFF0000FF),
+          color: const Color(0xFF1E88E5),
           width: 4,
         ));
       }
 
-      // 添加当前点标记（红色）
+      // 添加当前点标记（主色）
       if (validPoints.isNotEmpty) {
         final current = wgs84ToGcj02(
           validPoints.last.latitude,
@@ -108,12 +111,12 @@ class _TripPageState extends State<TripPage> {
         );
         _circles.add(MapMarker(
           point: current,
-          color: const Color(0xFFFF0000),
+          color: const Color(0xFFE53935),
           size: 16,
         ));
       }
 
-      // 添加起点标记（蓝色）
+      // 添加起点标记（主色）
       if (validPoints.isNotEmpty) {
         final start = wgs84ToGcj02(
           validPoints.first.latitude,
@@ -121,7 +124,7 @@ class _TripPageState extends State<TripPage> {
         );
         _circles.add(MapMarker(
           point: start,
-          color: const Color(0xFF0000FF),
+          color: const Color(0xFF1E88E5),
           size: 12,
         ));
       }
@@ -142,11 +145,15 @@ class _TripPageState extends State<TripPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("行程"),
+        title: ResponsiveText(
+          "行程",
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.history),
+          SemanticIconButton(
+            icon: Icons.history,
             tooltip: "历史行程",
+            semanticLabel: "查看历史行程",
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -160,31 +167,19 @@ class _TripPageState extends State<TripPage> {
         children: [
           _buildRecordPanel(context, record, isActive, scheme),
           if (isActive)
-            Expanded(child: _buildRealtimeMap(record))
+            Expanded(child: _buildRealtimeMap(record, scheme))
           else
             Expanded(
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _tripTypeIcon(_tripService.tripType),
-                      size: 72,
-                      color: Colors.grey.shade400,
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      "点击下方按钮开始新行程",
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ],
-                ),
+              child: A11yEmptyState(
+                icon: _tripTypeIcon(_tripService.tripType),
+                title: "点击下方按钮开始新行程",
               ),
             ),
         ],
       ),
       floatingActionButton: !isActive
           ? FloatingActionButton.extended(
+              heroTag: 'trip_start',
               onPressed: _showTripSettingsDialog,
               icon: const Icon(Icons.play_arrow),
               label: const Text("开始行程"),
@@ -200,92 +195,85 @@ class _TripPageState extends State<TripPage> {
     final nameController = TextEditingController();
     final idController = TextEditingController();
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text("设置行程"),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 行程类型选择
-                DropdownButtonFormField<TripType>(
-                  initialValue: selectedType,
-                  decoration: const InputDecoration(
-                    labelText: "行程类型",
-                    border: OutlineInputBorder(),
-                    isDense: true,
+    A11yModalDialog.show(
+      context,
+      title: "设置行程",
+      content: StatefulBuilder(
+        builder: (ctx, setDialogState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 行程类型选择
+            DropdownButtonFormField<TripType>(
+              initialValue: selectedType,
+              decoration: const InputDecoration(
+                labelText: "行程类型",
+                border: OutlineInputBorder(),
+              ),
+              items: TripType.values.map((t) {
+                return DropdownMenuItem(
+                  value: t,
+                  child: Row(
+                    children: [
+                      Icon(_tripTypeIcon(t), size: 20),
+                      const SizedBox(width: 8),
+                      Text(t.label),
+                    ],
                   ),
-                  items: TripType.values.map((t) {
-                    return DropdownMenuItem(
-                      value: t,
-                      child: Row(
-                        children: [
-                          Icon(_tripTypeIcon(t), size: 20),
-                          const SizedBox(width: 8),
-                          Text(t.label),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setDialogState(() {
-                        selectedType = v;
-                        idController.clear();
-                      });
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-                // 行程名称
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: "行程名称（可选）",
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                if (selectedType.hasIdentifier) ...[
-                  const SizedBox(height: 12),
-                  // 标识符（车次/线路号/航班号）
-                  TextField(
-                    controller: idController,
-                    decoration: InputDecoration(
-                      labelText: selectedType.idLabel,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                      hintText: selectedType.idHint,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("取消"),
-            ),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _autoFollow = true;
-                _lastCenteredTime = null;
-                _tripService.startTrip(
-                  tripType: selectedType,
-                  tripName: nameController.text,
-                  identifier: idController.text,
                 );
+              }).toList(),
+              onChanged: (v) {
+                if (v != null) {
+                  setDialogState(() {
+                    selectedType = v;
+                    idController.clear();
+                  });
+                }
               },
-              icon: const Icon(Icons.play_arrow),
-              label: const Text("开始"),
             ),
+            const SizedBox(height: 12),
+            // 行程名称
+            TextField(
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: "行程名称（可选）",
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (selectedType.hasIdentifier) ...[
+              const SizedBox(height: 12),
+              // 标识符（车次/线路号/航班号）
+              TextField(
+                controller: idController,
+                decoration: InputDecoration(
+                  labelText: selectedType.idLabel,
+                  border: const OutlineInputBorder(),
+                  hintText: selectedType.idHint,
+                ),
+              ),
+            ],
           ],
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text("取消"),
+        ),
+        FilledButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            _autoFollow = true;
+            _lastCenteredTime = null;
+            _tripService.startTrip(
+              tripType: selectedType,
+              tripName: nameController.text,
+              identifier: idController.text,
+            );
+          },
+          icon: const Icon(Icons.play_arrow),
+          label: const Text("开始"),
+        ),
+      ],
     );
   }
 
@@ -314,17 +302,17 @@ class _TripPageState extends State<TripPage> {
         child: Column(
           children: [
             // 行程信息行
-            if (isActive) _buildTripInfoRow(record),
+            if (isActive) _buildTripInfoRow(record, scheme),
             if (isActive) const SizedBox(height: 12),
             // 当前速度大显示
             _buildSpeedDisplay(record, scheme),
             const SizedBox(height: 12),
             // 统计网格
-            _buildStatsGrid(record),
+            _buildStatsGrid(record, scheme),
             if (isActive) ...[
               const SizedBox(height: 16),
               // 控制按钮
-              _buildControls(isActive),
+              _buildControls(isActive, scheme),
             ],
           ],
         ),
@@ -332,13 +320,13 @@ class _TripPageState extends State<TripPage> {
     );
   }
 
-  Widget _buildTripInfoRow(TripRecord record) {
+  Widget _buildTripInfoRow(TripRecord record, ColorScheme scheme) {
     return Row(
       children: [
-        Icon(_tripTypeIcon(record.tripType), size: 20, color: Colors.blue),
+        Icon(_tripTypeIcon(record.tripType), size: 20, color: scheme.primary),
         const SizedBox(width: 6),
         Expanded(
-          child: Text(
+          child: ResponsiveText(
             record.displayTitle,
             style: const TextStyle(
               fontSize: 15,
@@ -348,11 +336,11 @@ class _TripPageState extends State<TripPage> {
           ),
         ),
         if (record.identifier.isNotEmpty)
-          Text(
+          ResponsiveText(
             "${record.tripType.idLabel}：${record.identifier}",
             style: TextStyle(
               fontSize: 12,
-              color: Colors.grey.shade600,
+              color: scheme.onSurfaceVariant,
             ),
           ),
       ],
@@ -362,17 +350,18 @@ class _TripPageState extends State<TripPage> {
   Widget _buildSpeedDisplay(TripRecord record, ColorScheme scheme) {
     final speed = record.currentSpeed;
     final color = _tripService.isRecording
-        ? Colors.blue
+        ? scheme.primary
         : _tripService.isPaused
-            ? Colors.orange
+            ? const Color(0xFFE65100)
             : scheme.outline;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text(
+        ResponsiveText(
           speed.toStringAsFixed(0),
+          minFontSize: 24,
           style: TextStyle(
             fontSize: 56,
             fontWeight: FontWeight.bold,
@@ -380,15 +369,18 @@ class _TripPageState extends State<TripPage> {
             height: 1,
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.only(bottom: 8, left: 4),
-          child: Text("km/h", style: TextStyle(fontSize: 14, color: Colors.grey)),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8, left: 4),
+          child: ResponsiveText(
+            "km/h",
+            style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildStatsGrid(TripRecord record) {
+  Widget _buildStatsGrid(TripRecord record, ColorScheme scheme) {
     final duration = record.duration;
     final durationStr =
         "${duration.inHours.toString().padLeft(2, '0')}:"
@@ -398,27 +390,27 @@ class _TripPageState extends State<TripPage> {
     return Row(
       children: [
         Expanded(
-          child: _statCard("均速", record.averageSpeed.toStringAsFixed(1), "km/h"),
+          child: _statCard("均速", record.averageSpeed.toStringAsFixed(1), "km/h", scheme),
         ),
         Expanded(
-          child: _statCard("最高", record.maxSpeed.toStringAsFixed(0), "km/h"),
+          child: _statCard("最高", record.maxSpeed.toStringAsFixed(0), "km/h", scheme),
         ),
         Expanded(
-          child: _statCard("里程", record.totalDistance.toStringAsFixed(2), "km"),
+          child: _statCard("里程", record.totalDistance.toStringAsFixed(2), "km", scheme),
         ),
         Expanded(
-          child: _statCard("时长", durationStr, ""),
+          child: _statCard("时长", durationStr, "", scheme),
         ),
       ],
     );
   }
 
-  Widget _statCard(String label, String value, String unit) {
+  Widget _statCard(String label, String value, String unit, ColorScheme scheme) {
     return Column(
       children: [
-        Text(
+        ResponsiveText(
           label,
-          style: const TextStyle(fontSize: 12, color: Colors.grey),
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 4),
         Row(
@@ -426,7 +418,7 @@ class _TripPageState extends State<TripPage> {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Text(
+            ResponsiveText(
               value,
               style: const TextStyle(
                 fontSize: 18,
@@ -436,9 +428,9 @@ class _TripPageState extends State<TripPage> {
             if (unit.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 2),
-                child: Text(
+                child: ResponsiveText(
                   unit,
-                  style: const TextStyle(fontSize: 10, color: Colors.grey),
+                  style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),
                 ),
               ),
           ],
@@ -447,36 +439,46 @@ class _TripPageState extends State<TripPage> {
     );
   }
 
-  Widget _buildControls(bool isActive) {
+  Widget _buildControls(bool isActive, ColorScheme scheme) {
     return Row(
       children: [
         if (_tripService.isRecording)
           Expanded(
-            child: OutlinedButton.icon(
-              onPressed: _tripService.pauseTrip,
-              icon: const Icon(Icons.pause),
-              label: const Text("暂停"),
+            child: SizedBox(
+              height: 52,
+              child: OutlinedButton.icon(
+                onPressed: _tripService.pauseTrip,
+                icon: const Icon(Icons.pause),
+                label: const Text("暂停"),
+              ),
             ),
           )
         else
           Expanded(
-            child: FilledButton.icon(
-              onPressed: _tripService.resumeTrip,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text("继续"),
+            child: SizedBox(
+              height: 52,
+              child: FilledButton.icon(
+                onPressed: _tripService.resumeTrip,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text("继续"),
+              ),
             ),
           ),
         const SizedBox(width: 12),
         Expanded(
-          child: FilledButton.icon(
-            onPressed: () async {
-              await _tripService.stopTrip();
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red,
+          child: SizedBox(
+            height: 52,
+            child: FilledButton.icon(
+              onPressed: () async {
+                await _tripService.stopTrip();
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              icon: const Icon(Icons.stop),
+              label: const Text("结束"),
             ),
-            icon: const Icon(Icons.stop),
-            label: const Text("结束"),
           ),
         ),
       ],
@@ -485,7 +487,7 @@ class _TripPageState extends State<TripPage> {
 
   // —— 实时地图 ——
 
-  Widget _buildRealtimeMap(TripRecord record) {
+  Widget _buildRealtimeMap(TripRecord record, ColorScheme scheme) {
     final validPoints = record.validPoints;
     final hasPoints = validPoints.isNotEmpty;
 
@@ -516,14 +518,19 @@ class _TripPageState extends State<TripPage> {
         Positioned(
           right: 24,
           bottom: 24,
-          child: FloatingActionButton.small(
-            heroTag: 'trip_recenter',
-            onPressed: () {
-              setState(() => _autoFollow = true);
-              _centerOnLatest();
-            },
-            child: Icon(
-              _autoFollow ? Icons.my_location : Icons.location_searching,
+          child: Semantics(
+            button: true,
+            label: _autoFollow ? "已开启自动跟随，点击返回当前位置" : "返回当前位置",
+            child: FloatingActionButton.small(
+              heroTag: 'trip_recenter',
+              tooltip: "返回当前位置",
+              onPressed: () {
+                setState(() => _autoFollow = true);
+                _centerOnLatest();
+              },
+              child: Icon(
+                _autoFollow ? Icons.my_location : Icons.location_searching,
+              ),
             ),
           ),
         ),
@@ -543,11 +550,11 @@ class _TripPageState extends State<TripPage> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                       const SizedBox(height: 12),
-                      Text(
+                      ResponsiveText(
                         _tripService.isRecording
                             ? "等待GPS定位..."
                             : "已暂停",
-                        style: const TextStyle(color: Colors.grey),
+                        style: TextStyle(color: scheme.onSurfaceVariant),
                       ),
                     ],
                   ),

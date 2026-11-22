@@ -5,6 +5,14 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/ble_warning_service.dart';
+import '../theme/responsive_text.dart';
+import '../widgets/a11y.dart';
+import '../widgets/semantic_icon.dart';
+import '../widgets/status_snackbar.dart';
+
+const String _kConnectIntro = '''
+可以通过蓝牙和附近车友分享当前位置的过车情况。
+''';
 
 class ConnectWarningPage extends StatefulWidget {
   const ConnectWarningPage({super.key});
@@ -42,7 +50,6 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     if (mounted) setState(() {});
   }
 
-  // 读取本地保存设备
   Future<void> _loadSavedDevice() async {
     final sp = await SharedPreferences.getInstance();
     setState(() {
@@ -55,18 +62,19 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     }
   }
 
-  // 保存设备
   Future<void> _saveDevice(BluetoothDevice device) async {
     final sp = await SharedPreferences.getInstance();
     await sp.setString("ble_device_id", device.remoteId.str);
-    await sp.setString("ble_device_name", device.platformName.isNotEmpty ? device.platformName : "未知设备");
+    await sp.setString(
+      "ble_device_name",
+      device.platformName.isNotEmpty ? device.platformName : "未知设备",
+    );
     setState(() {
       _savedDeviceId = device.remoteId.str;
       _savedDeviceName = device.platformName;
     });
   }
 
-  // 清除保存设备
   Future<void> _clearSavedDevice() async {
     final sp = await SharedPreferences.getInstance();
     await sp.remove("ble_device_id");
@@ -77,7 +85,6 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     });
   }
 
-  // 监听扫描状态，避免按钮状态和实际扫描状态不同步
   void _listenScanningState() {
     _isScanningSubscription?.cancel();
     _isScanningSubscription = FlutterBluePlus.isScanning.listen((bool scanning) {
@@ -85,19 +92,20 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     });
   }
 
-  // 开始/停止扫描
   Future<void> _scanToggle() async {
     if (_isScanning) {
       await FlutterBluePlus.stopScan();
     } else {
       final ready = await _bleService.ensureBluetoothReady();
       if (!ready) {
-        _showSnack(_bleService.statusText, isError: true);
+        if (!context.mounted) return;
+        StatusSnackbar.error(context, _bleService.statusText);
         return;
       }
 
       if (_bleService.isTestMode) {
-        _showSnack("BLE 测试模式运行中，示例数据每 5 秒推送一次");
+        if (!context.mounted) return;
+        StatusSnackbar.info(context, "BLE 测试模式运行中，示例数据每 5 秒推送一次");
         return;
       }
 
@@ -105,7 +113,8 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
       await _scanResultsSubscription?.cancel();
       _scanResultsSubscription = FlutterBluePlus.scanResults.listen((List<ScanResult> results) {
         for (var result in results) {
-          final exists = _deviceList.any((device) => device.remoteId == result.device.remoteId);
+          final exists =
+              _deviceList.any((device) => device.remoteId == result.device.remoteId);
           if (!exists) {
             setState(() => _deviceList.add(result.device));
           }
@@ -115,25 +124,26 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     }
   }
 
-  // 连接设备
   Future<void> _connectDevice(BluetoothDevice device) async {
     try {
       final ready = await _bleService.ensureBluetoothReady();
       if (!ready) {
-        _showSnack(_bleService.statusText, isError: true);
+        if (!context.mounted) return;
+        StatusSnackbar.error(context, _bleService.statusText);
         return;
       }
 
       await FlutterBluePlus.stopScan();
       await _bleService.connectAndSubscribe(device);
       await _saveDevice(device);
-      _showSnack("已连接设备：${_deviceName(device)}");
+      if (!context.mounted) return;
+      StatusSnackbar.success(context, "已连接设备：${_deviceName(device)}");
     } catch (e) {
-      _showSnack("连接失败：$e", isError: true);
+      if (!context.mounted) return;
+      StatusSnackbar.error(context, "连接失败：$e");
     }
   }
 
-  // 自动重连
   Future<void> _autoConnectDevice(BluetoothDevice device) async {
     if (_bleService.isConnected) return;
     try {
@@ -143,98 +153,166 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     } catch (_) {}
   }
 
-  // 断开连接
   Future<void> _disconnectDevice() async {
     await _bleService.disconnect();
-    _showSnack("已断开蓝牙连接");
+    if (!context.mounted) return;
+    StatusSnackbar.info(context, "已断开蓝牙连接");
   }
 
   String _deviceName(BluetoothDevice device) {
-    return device.platformName.isNotEmpty ? device.platformName : device.remoteId.str;
-  }
-
-  void _showSnack(String text, {bool isError = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        backgroundColor: isError ? Colors.red : null,
-      ),
-    );
+    return device.platformName.isNotEmpty
+        ? device.platformName
+        : device.remoteId.str;
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final connectedDevice = _bleService.connectedDevice;
+    final isConnected = connectedDevice != null;
+
     return Scaffold(
-      appBar: AppBar(title: const Text("预警器蓝牙连接")),
+      appBar: AppBar(title: const Text("蓝牙互助")),
       body: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 连接状态卡片
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: connectedDevice != null
-                    ? Colors.green.withValues(alpha: 0.1)
-                    : Colors.grey.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: connectedDevice != null ? Colors.green : Colors.grey),
+            if (_kConnectIntro.trim().isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        ResponsiveText(
+                          "简介",
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: scheme.onSurface,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      child: SingleChildScrollView(
+                        child: ResponsiveText(
+                          _kConnectIntro.trim(),
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.5,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              child: Column(
-                children: [
-                  Text(
-                    connectedDevice != null
-                        ? "✅ 当前已连接：${_deviceName(connectedDevice)}"
-                        : "❌ 当前无蓝牙设备连接",
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: connectedDevice != null ? Colors.green : Colors.grey,
-                      fontWeight: FontWeight.bold,
-                    ),
+            ],
+
+            // 连接状态卡（颜色 + 文本双通道，避免纯颜色表达状态）
+            Semantics(
+              header: true,
+              label: "蓝牙连接状态：${isConnected ? '已连接' : '未连接'}",
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: isConnected
+                      ? const Color(0xFFE8F5E9)
+                      : const Color(0xFFF5F5F5),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isConnected ? const Color(0xFF2E7D32) : const Color(0xFF757575),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _bleService.statusText,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: connectedDevice != null ? Colors.green.shade700 : Colors.grey.shade700,
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          isConnected ? Icons.check_circle : Icons.cancel,
+                          color: isConnected ? const Color(0xFF2E7D32) : const Color(0xFF757575),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        ResponsiveText(
+                          isConnected
+                              ? "当前已连接：${_deviceName(connectedDevice)}"
+                              : "当前无蓝牙设备连接",
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: isConnected ? const Color(0xFF1B5E20) : const Color(0xFF424242),
+                            fontWeight: FontWeight.bold,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ElevatedButton(
-                        onPressed: connectedDevice != null ? _disconnectDevice : null,
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                        child: const Text("断开连接"),
+                    const SizedBox(height: 6),
+                    ResponsiveText(
+                      _bleService.statusText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                        height: 1.5,
                       ),
-                      const SizedBox(width: 10),
-                      ElevatedButton(
-                        onPressed: _clearSavedDevice,
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
-                        child: const Text("清除记住设备"),
-                      ),
-                    ],
-                  )
-                ],
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: isConnected ? _disconnectDevice : null,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: scheme.error,
+                            foregroundColor: scheme.onError,
+                          ),
+                          icon: const Icon(Icons.link_off),
+                          label: const Text("断开连接"),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _clearSavedDevice,
+                          icon: const Icon(Icons.delete_forever),
+                          label: const Text("清除记住设备"),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
 
             const SizedBox(height: 16),
 
-            // 扫描按钮
+            // 扫描按钮（最小 52px 保证点击区）
             SizedBox(
-              height: 46,
-              child: ElevatedButton(
+              height: 52,
+              child: FilledButton.icon(
                 onPressed: _scanToggle,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _isScanning ? Colors.blueGrey : Colors.blue,
-                ),
-                child: Text(_isScanning ? "正在扫描蓝牙..." : "扫描附近BLE设备"),
+                icon: Icon(_isScanning ? Icons.stop : Icons.bluetooth_searching),
+                label: Text(_isScanning ? "正在扫描蓝牙…" : "扫描附近BLE设备"),
               ),
             ),
 
@@ -244,32 +322,88 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
             if (_savedDeviceName != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
+                child: ResponsiveText(
                   "已记住设备：$_savedDeviceName，打开页面自动尝试重连",
-                  style: TextStyle(color: Colors.blueAccent.withValues(alpha: 1), fontSize: 13),
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
                 ),
               ),
 
             // 设备列表
             Expanded(
               child: _deviceList.isEmpty
-                  ? const Center(child: Text("暂无扫描到蓝牙设备，请点击扫描"))
+                  ? A11yEmptyState(
+                      icon: Icons.bluetooth_disabled,
+                      title: "暂无扫描到蓝牙设备",
+                      description: "请点击上方扫描按钮搜索附近的 BLE 设备",
+                    )
                   : ListView.builder(
                       itemCount: _deviceList.length,
                       itemBuilder: (ctx, index) {
                         BluetoothDevice dev = _deviceList[index];
-                        bool isCurrConnect = connectedDevice?.remoteId == dev.remoteId;
-                        return ListTile(
-                          title: Text(dev.platformName.isNotEmpty ? dev.platformName : "无名设备"),
-                          subtitle: Text(dev.remoteId.str),
-                          trailing: isCurrConnect ? const Icon(Icons.check, color: Colors.green) : null,
+                        bool isCurrConnect =
+                            connectedDevice?.remoteId == dev.remoteId;
+                        return A11yInkWell(
                           onTap: () => _connectDevice(dev),
-                          tileColor: isCurrConnect ? Colors.green.withValues(alpha: 0.08) : Colors.transparent,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                          semanticLabel:
+                              "蓝牙设备 ${dev.platformName.isNotEmpty ? dev.platformName : dev.remoteId.str}，${isCurrConnect ? '已连接' : '点击连接'}",
+                          minHeight: 56,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isCurrConnect
+                                  ? const Color(0xFFE8F5E9)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      ResponsiveText(
+                                        dev.platformName.isNotEmpty
+                                            ? dev.platformName
+                                            : "无名设备",
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: scheme.onSurface,
+                                          height: 1.5,
+                                        ),
+                                      ),
+                                      ResponsiveText(
+                                        dev.remoteId.str,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: scheme.onSurfaceVariant,
+                                          height: 1.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (isCurrConnect)
+                                  const SemanticIcon(
+                                    Icons.check_circle,
+                                    semanticLabel: "已连接到此设备",
+                                    color: Color(0xFF2E7D32),
+                                  ),
+                              ],
+                            ),
+                          ),
                         );
                       },
                     ),
-            )
+            ),
           ],
         ),
       ),

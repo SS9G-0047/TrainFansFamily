@@ -54,3 +54,7 @@ app.*.map.json
 # 新克隆仓库后，请复制 lib/config/app_endpoints.example.dart 为
 # lib/config/app_endpoints.dart 并填入真实地址
 lib/config/app_endpoints.dart
+
+# 铁路纪念（纪念票 / 水牌，个人本地功能，不入库）
+lib/memorial/
+lib/assets/memorial/

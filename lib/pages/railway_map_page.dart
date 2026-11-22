@@ -5,8 +5,10 @@ import 'package:train_fans_family/widgets/maplibre_map.dart';
 import '../models/camera_position.dart';
 import '../services/camera_position_service.dart';
 import '../services/native_location_service.dart';
-// import '../services/railway_station_service.dart';
+import '../theme/responsive_text.dart';
 import '../utils/map_config.dart';
+import '../widgets/a11y.dart';
+import '../widgets/status_snackbar.dart';
 import 'camera_position_page.dart';
 
 class RailwayMapPage extends StatefulWidget {
@@ -113,7 +115,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
                 ),
               )
             : const Icon(Icons.my_location),
-        label: Text(_isLocating ? '定位中' : '定位'),
+        label: ResponsiveText(_isLocating ? '定位中' : '定位'),
       ),
       body: Stack(
         children: [
@@ -150,22 +152,18 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('显示机位'),
+              A11ySwitchListTile(
                 value: _showCameraPositions,
+                title: '显示机位',
                 onChanged: (value) {
                   setState(() {
                     _showCameraPositions = value;
                   });
                 },
               ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('显示自己位置'),
+              A11ySwitchListTile(
                 value: _showMyLocation,
+                title: '显示位置',
                 onChanged: (value) async {
                   if (!value) {
                     setState(() {
@@ -334,9 +332,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       if (!mounted) return;
       if (location == null) {
         if (showError) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('无法获取当前位置，请授予定位权限并开启系统定位服务后重试。')),
-          );
+          StatusSnackbar.warn(context, '无法获取当前位置，请授予定位权限并开启系统定位服务后重试。');
         }
         return;
       }
@@ -354,9 +350,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       }
     } catch (error) {
       if (mounted && showError) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('定位失败：$error')));
+        StatusSnackbar.error(context, '定位失败：$error');
       }
     } finally {
       if (mounted) setState(() => _isLocating = false);

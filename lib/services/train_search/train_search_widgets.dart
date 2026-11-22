@@ -313,6 +313,23 @@ Widget _buildEmuProfileCard(BuildContext context, _EmuProfile p) {
     );
 }
 
+/// 始发/终到时间与地点拼一行：「商丘 13:23 → 北京西 17:28」
+/// 动车组数据源里站或时刻可能缺一侧（null），缺哪侧就只写哪侧
+String _emuRouteLabel(_EmuRecord r) {
+  if (!r.hasRoute) return '';
+  final from = <String>[
+    if (r.startStation.isNotEmpty) r.startStation,
+    if (r.departTime.isNotEmpty) r.departTime,
+  ].join(' ');
+  final to = <String>[
+    if (r.endStation.isNotEmpty) r.endStation,
+    if (r.arriveTime.isNotEmpty) r.arriveTime,
+  ].join(' ');
+  if (from.isNotEmpty && to.isNotEmpty) return '$from → $to';
+  if (from.isNotEmpty) return '始发 $from';
+  return '终到 $to';
+}
+
 Widget _buildEmuRecordCard(
   BuildContext context,
   _EmuRecord r,
@@ -322,6 +339,13 @@ Widget _buildEmuRecordCard(
 }) {
   final cs = Theme.of(context).colorScheme;
   final canPickEmu = onPickEmu != null && r.emuNo.isNotEmpty;
+
+  // 副标题第一行日期，第二行始发/终到时间与地点（数据源提供时才有）
+  final subLines = <String>[
+    r.date.isEmpty ? '日期未知' : r.date,
+    if (_emuRouteLabel(r).isNotEmpty) _emuRouteLabel(r),
+  ];
+
   return Card(
       child: ListTile(
         dense: true,
@@ -356,7 +380,7 @@ Widget _buildEmuRecordCard(
               )
             : Text(r.emuNo, style: const TextStyle(fontSize: 13)),
         subtitle: Text(
-          r.date.isEmpty ? '日期未知' : r.date,
+          subLines.join('\n'),
           style: const TextStyle(fontSize: 12, color: Colors.grey),
         ),
         trailing: Row(
