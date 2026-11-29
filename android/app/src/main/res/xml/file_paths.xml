@@ -2,4 +2,8 @@
 <paths>
     <files-path name="camera_positions" path="camera_positions/" />
     <files-path name="warning_sounds" path="warning_sounds/" />
+    <!-- ota_update 下载的安装包存放目录 -->
+    <files-path name="ota_update" path="ota_update/" />
+    <cache-path name="ota_update_cache" path="ota_update/" />
+    <external-files-path name="ota_update_external" path="ota_update/" />
 </paths>

@@ -123,6 +123,7 @@ class _MapLibreMapWebState extends State<MapLibreMapWidget> {
           widget.controller?.attach(_WebControllerImpl(_viewType!));
         }
         _updateAll();
+        widget.onMapReady?.call();
         break;
       case 'tap':
         if (widget.onMapTap != null) {
@@ -146,6 +147,12 @@ class _MapLibreMapWebState extends State<MapLibreMapWidget> {
           }
         }
         break;
+      case 'trainClick':
+        final uid = data['uid'] as String?;
+        if (uid != null && uid.isNotEmpty) {
+          widget.onTrainTap?.call(uid);
+        }
+        break;
     }
   }
 
@@ -154,6 +161,7 @@ class _MapLibreMapWebState extends State<MapLibreMapWidget> {
     _updatePolylines();
     _updateCircles();
     _updateStationLabels();
+    _updateTrainMarkers();
   }
 
   void _updateMarkers() {
@@ -185,10 +193,26 @@ class _MapLibreMapWebState extends State<MapLibreMapWidget> {
     ctrl.callMethod('setStationLabels', [json]);
   }
 
+  void _updateTrainMarkers() {
+    final ctrl = _getController();
+    if (ctrl == null) return;
+    final json =
+        jsonEncode(widget.trainMarkers.map((t) => t.toJson()).toList());
+    ctrl.callMethod('setTrainMarkers', [json]);
+  }
+
   @override
   void didUpdateWidget(MapLibreMapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _updateAll();
+    if (!identical(oldWidget.markers, widget.markers)) _updateMarkers();
+    if (!identical(oldWidget.polylines, widget.polylines)) _updatePolylines();
+    if (!identical(oldWidget.circles, widget.circles)) _updateCircles();
+    if (!identical(oldWidget.stationLabels, widget.stationLabels)) {
+      _updateStationLabels();
+    }
+    if (!identical(oldWidget.trainMarkers, widget.trainMarkers)) {
+      _updateTrainMarkers();
+    }
   }
 
   @override
@@ -222,6 +246,10 @@ class _WebControllerImpl {
     _get()?.callMethod('moveTo', [lat, lng, zoom]);
   }
 
+  void setRailwayScheme(String scheme) {
+    _get()?.callMethod('setRailwayScheme', [scheme]);
+  }
+
   double get zoom {
     final result = _get()?.callMethod('getZoom');
     if (result is num) return result.toDouble();
@@ -237,5 +265,24 @@ class _WebControllerImpl {
       };
     }
     return {'lat': 0.0, 'lng': 0.0};
+  }
+
+  Map<String, double>? get bounds {
+    final result = _get()?.callMethod('getBounds');
+    if (result is js.JsObject) {
+      final west = result['west'];
+      final south = result['south'];
+      final east = result['east'];
+      final north = result['north'];
+      if (west is num && south is num && east is num && north is num) {
+        return {
+          'west': west.toDouble(),
+          'south': south.toDouble(),
+          'east': east.toDouble(),
+          'north': north.toDouble(),
+        };
+      }
+    }
+    return null;
   }
 }

@@ -40,6 +40,7 @@ class MainActivity : FlutterActivity() {
     private val imageChannel = "com.example.train_fans_family/native_images"
     private val locationStreamChannel = "com.example.train_fans_family/location_stream"
     private val openFileChannel = "com.example.train_fans_family/open_file"
+    private val apkInstallChannel = "com.example.train_fans_family/install_apk"
     private val takePhotoRequestCode = 8102
     private val imagePermissionRequestCode = 8103
     private val cameraPermissionRequestCode = 8104
@@ -88,6 +89,7 @@ class MainActivity : FlutterActivity() {
         setupImageChannel(flutterEngine)
         setupLocationStreamChannel(flutterEngine)
         setupOpenFileChannel(flutterEngine)
+        setupApkInstallChannel(flutterEngine)
         // 冷启动：应用被「用其他应用打开」唤起
         pendingOpenFilePath = extractIncomingFile(intent)
     }
@@ -134,7 +136,7 @@ class MainActivity : FlutterActivity() {
             }
             else -> null
         } ?: return null
-        return copyIncomingToCache(uri)
+        return copyIncomingToCache(uri!!)
     }
 
     private fun copyIncomingToCache(uri: Uri): String? {
@@ -151,6 +153,91 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             null
         }
+    }
+
+    // endregion
+
+    // region APK 安装通道
+
+    private fun setupApkInstallChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, apkInstallChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "installApk" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "安装包路径为空", null)
+                        } else {
+                            installApk(path, result)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /// 把下载好的 APK 复制到 FileProvider 授权目录，然后唤起系统安装界面。
+    /// 复制放到后台线程，避免 60MB 文件拷贝卡住主线程。
+    private fun installApk(path: String, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (_: Exception) {
+            }
+            result.error("PERMISSION_DENIED", "请先允许本应用安装未知来源应用", null)
+            return
+        }
+
+        Thread {
+            try {
+                val source = File(path)
+                if (!source.exists() || source.length() == 0L) {
+                    runOnUiThread {
+                        result.error("FILE_MISSING", "安装包不存在或已损坏", null)
+                    }
+                    return@Thread
+                }
+                val dir = File(filesDir, "ota_update").apply { mkdirs() }
+                val apk = File(dir, "tff_update.apk")
+                if (apk.exists()) apk.delete()
+                source.inputStream().use { input ->
+                    FileOutputStream(apk).use { output -> input.copyTo(output) }
+                }
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    apk
+                )
+                runOnUiThread {
+                    try {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(
+                                    uri,
+                                    "application/vnd.android.package-archive"
+                                )
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_FAILED", e.message ?: "无法唤起安装", null)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    result.error("INSTALL_FAILED", e.message ?: "安装失败", null)
+                }
+            }
+        }.start()
     }
 
     // endregion

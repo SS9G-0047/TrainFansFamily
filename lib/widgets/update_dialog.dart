@@ -1,8 +1,7 @@
-// import 'dart:io';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-// import 'package:ota_update/ota_update.dart';
-// import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/update_service.dart';
 import '../theme/responsive_text.dart';
@@ -30,7 +29,6 @@ class UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<UpdateDialog> {
   final UpdateService _updateService = UpdateService.instance;
-  // StreamSubscription<OtaEvent>? _otaSubscription;
 
   @override
   void initState() {
@@ -41,8 +39,6 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   @override
   void dispose() {
-    // _otaSubscription?.cancel();
-    // _otaSubscription = null;
     _updateService.removeListener(_onUpdateChanged);
     super.dispose();
   }
@@ -56,172 +52,16 @@ class _UpdateDialogState extends State<UpdateDialog> {
     }
   }
 
-  // /// 安全地更新状态（避免 build 过程中调用 setState）
-  // void _safeUpdateStatus(DownloadStatus status, {String? error}) {
-  //   WidgetsBinding.instance.addPostFrameCallback((_) {
-  //     if (mounted) {
-  //       _updateService.updateStatus(status, error: error);
-  //     }
-  //   });
-  // }
-
-  // /// 安全地更新进度
-  // void _safeUpdateProgress(double progress) {
-  //   WidgetsBinding.instance.addPostFrameCallback((_) {
-  //     if (mounted) {
-  //       _updateService.updateProgress(progress);
-  //     }
-  //   });
-  // }
-
-  // /// 开始下载更新（已禁用，全部走浏览器下载）
-  // Future<void> _startDownload() async {
-  //   if (Platform.isAndroid) {
-  //     await _startAndroidUpdate();
-  //   } else if (Platform.isWindows) {
-  //     await _updateService.downloadAndInstallWindows();
-  //   } else {
-  //     // 其他平台打开下载页面
-  //     if (widget.updateInfo.downloadPage != null) {
-  //       await launchUrl(Uri.parse(widget.updateInfo.downloadPage!));
-  //     }
-  //   }
-  // }
-
-  // /// Android 平台更新（使用 ota_update 插件）
-  // Future<void> _startAndroidUpdate() async {
-  //   final url = widget.updateInfo.url;
-  //   if (url == null) return;
-  //
-  //   // 取消之前的订阅
-  //   await _otaSubscription?.cancel();
-  //   _otaSubscription = null;
-  //
-  //   // 请求安装包权限
-  //   final status = await Permission.requestInstallPackages.request();
-  //   if (!status.isGranted) {
-  //     _safeUpdateStatus(
-  //       DownloadStatus.failed,
-  //       error: '未授予安装应用权限，请在设置中开启',
-  //     );
-  //     return;
-  //   }
-  //
-  //   _safeUpdateStatus(DownloadStatus.downloading);
-  //
-  //   try {
-  //     // 构造 OTA 更新参数
-  //     final ota = OtaUpdate();
-  //     Stream<OtaEvent> stream;
-  //
-  //     if (widget.updateInfo.sha256 != null &&
-  //         widget.updateInfo.sha256!.isNotEmpty) {
-  //       stream = ota.execute(
-  //         url,
-  //         destinationFilename: 'update.apk',
-  //         sha256checksum: widget.updateInfo.sha256,
-  //       );
-  //     } else {
-  //       // 没有 sha256 时不传，避免 native 层空指针
-  //       stream = ota.execute(
-  //         url,
-  //         destinationFilename: 'update.apk',
-  //       );
-  //     }
-  //
-  //     _otaSubscription = stream.listen(
-  //       _handleOtaEvent,
-  //       onError: _handleOtaError,
-  //       cancelOnError: false,
-  //     );
-  //   } catch (e) {
-  //     debugPrint('启动 OTA 更新失败: $e');
-  //     _safeUpdateStatus(
-  //       DownloadStatus.failed,
-  //       error: '启动更新失败：${e.toString()}',
-  //     );
-  //   }
-  // }
-
-  // /// 处理 OTA 事件
-  // void _handleOtaEvent(OtaEvent event) {
-  //   debugPrint('OTA 状态: ${event.status} - ${event.value}');
-  //
-  //   switch (event.status) {
-  //     case OtaStatus.DOWNLOADING:
-  //       final progress = double.tryParse(event.value ?? '0') ?? 0;
-  //       _safeUpdateProgress(progress / 100);
-  //       break;
-  //
-  //     case OtaStatus.INSTALLING:
-  //       // 进入安装阶段，更新一次状态后不再继续监听 UI 变化
-  //       // 因为系统安装界面弹出后，当前 Activity 可能被 pause 或重建
-  //       _safeUpdateStatus(DownloadStatus.installing);
-  //       // 取消订阅，避免后续状态回调导致崩溃
-  //       _otaSubscription?.cancel();
-  //       _otaSubscription = null;
-  //       break;
-  //
-  //     case OtaStatus.INSTALLATION_DONE:
-  //       _safeUpdateStatus(DownloadStatus.completed);
-  //       _otaSubscription?.cancel();
-  //       _otaSubscription = null;
-  //       break;
-  //
-  //     case OtaStatus.ALREADY_RUNNING_ERROR:
-  //       _safeUpdateStatus(
-  //         DownloadStatus.failed,
-  //         error: '更新已在运行中',
-  //       );
-  //       break;
-  //
-  //     case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
-  //       _safeUpdateStatus(
-  //         DownloadStatus.failed,
-  //         error: '未授予安装权限',
-  //       );
-  //       break;
-  //
-  //     case OtaStatus.DOWNLOAD_ERROR:
-  //       _safeUpdateStatus(
-  //         DownloadStatus.failed,
-  //         error: '下载失败，请检查网络',
-  //       );
-  //       break;
-  //
-  //     case OtaStatus.INTERNAL_ERROR:
-  //       _safeUpdateStatus(
-  //         DownloadStatus.failed,
-  //         error: '内部错误',
-  //       );
-  //       break;
-  //
-  //     case OtaStatus.INSTALLATION_ERROR:
-  //       _safeUpdateStatus(
-  //         DownloadStatus.failed,
-  //         error: '安装失败',
-  //       );
-  //       break;
-  //
-  //     default:
-  //       break;
-  //   }
-  // }
-
-  // /// 处理 OTA 错误
-  // void _handleOtaError(Object error) {
-  //   debugPrint('OTA 更新错误: $error');
-  //   String errorMsg;
-  //   if (error is PlatformException) {
-  //     errorMsg = error.message ?? '未知错误';
-  //   } else {
-  //     errorMsg = error.toString();
-  //   }
-  //   _safeUpdateStatus(
-  //     DownloadStatus.failed,
-  //     error: '更新出错：$errorMsg',
-  //   );
-  // }
+  /// 开始下载更新：Android 走 OTA 自动下载安装，其他平台打开下载页
+  Future<void> _startDownload() async {
+    if (Platform.isAndroid) {
+      await _updateService.downloadAndInstallAndroid();
+    } else if (Platform.isWindows) {
+      await _updateService.downloadAndInstallWindows();
+    } else {
+      await _openDownloadPage();
+    }
+  }
 
   /// 打开浏览器下载页面
   Future<void> _openDownloadPage() async {
@@ -234,12 +74,42 @@ class _UpdateDialogState extends State<UpdateDialog> {
     }
   }
 
+  /// 下载进度文案：已知总长时显示 MB 与百分比，未知时显示已下载量
+  String _progressText() {
+    final received = _updateService.receivedBytes;
+    final total = _updateService.totalBytes;
+    final progress = _updateService.downloadProgress;
+    final speed = _updateService.downloadSpeed;
+    final speedText = speed > 0 ? ' · ${_toSpeed(speed)}' : '';
+    if (total > 0) {
+      return '已下载 ${_toMb(received)} / ${_toMb(total)} MB'
+          '（${(progress * 100).toStringAsFixed(0)}%）$speedText';
+    }
+    if (received > 0) return '已下载 ${_toMb(received)} MB$speedText';
+    return '正在连接下载服务器…';
+  }
+
+  String _toMb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);
+
+  String _toSpeed(double bytesPerSecond) {
+    if (bytesPerSecond >= 1024 * 1024) {
+      return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (bytesPerSecond >= 1024) {
+      return '${(bytesPerSecond / 1024).toStringAsFixed(0)} KB/s';
+    }
+    return '${bytesPerSecond.toStringAsFixed(0)} B/s';
+  }
+
   @override
   Widget build(BuildContext context) {
     final isForce = widget.updateInfo.force;
-    // final status = _updateService.downloadStatus;
-    // final progress = _updateService.downloadProgress;
-    // final error = _updateService.downloadError;
+    final status = _updateService.downloadStatus;
+    final progress = _updateService.downloadProgress;
+    final error = _updateService.downloadError;
+    final isAndroid = Platform.isAndroid;
+    final downloading = status == DownloadStatus.downloading;
+    final installing = status == DownloadStatus.installing;
     final cs = Theme.of(context).colorScheme;
 
     return PopScope(
@@ -305,9 +175,56 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
               // 下载提示
               ResponsiveText(
-                '点击下方按钮跳转到浏览器下载更新',
+                isAndroid
+                    ? (downloading || installing
+                        ? '正在下载安装包，完成后会自动调起系统安装'
+                        : '点击下方按钮下载安装包，完成后自动调起系统安装')
+                    : '点击下方按钮跳转到浏览器下载更新',
                 style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
               ),
+
+              // 下载进度 / 结果
+              if (isAndroid && downloading) ...[
+                const SizedBox(height: 12),
+                // 用补间动画把离散的进度回调铺平，避免进度条一格一格跳
+                TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: 0, end: progress),
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.linear,
+                  builder: (context, animated, _) => LinearProgressIndicator(
+                    value: animated > 0 ? animated : null,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ResponsiveText(
+                  _progressText(),
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ] else if (isAndroid && installing) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(value: 1),
+                const SizedBox(height: 6),
+                ResponsiveText(
+                  '下载完成，正在调起系统安装…',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ] else if (isAndroid &&
+                  status == DownloadStatus.failed &&
+                  error != null) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  container: true,
+                  label: '更新失败：$error',
+                  child: ResponsiveText(
+                    error,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: cs.error,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
 
               // 强制更新提示
               if (isForce) ...[
@@ -347,17 +264,32 @@ class _UpdateDialogState extends State<UpdateDialog> {
   }
 
   List<Widget> _buildActions(bool isForce) {
+    final status = _updateService.downloadStatus;
+    final busy = status == DownloadStatus.downloading ||
+        status == DownloadStatus.installing;
+
     return [
       if (!isForce)
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: busy ? null : () => Navigator.pop(context),
           child: const Text('稍后再说'),
         ),
-      FilledButton.icon(
-        onPressed: _openDownloadPage,
-        icon: const Icon(Icons.open_in_browser, size: 18),
-        label: const Text('浏览器下载'),
-      ),
+      if (Platform.isAndroid) ...[
+        TextButton(
+          onPressed: busy ? null : _openDownloadPage,
+          child: const Text('浏览器下载'),
+        ),
+        FilledButton.icon(
+          onPressed: busy ? null : _startDownload,
+          icon: const Icon(Icons.system_update, size: 18),
+          label: Text(busy ? '正在更新…' : '立即下载并安装'),
+        ),
+      ] else
+        FilledButton.icon(
+          onPressed: _openDownloadPage,
+          icon: const Icon(Icons.open_in_browser, size: 18),
+          label: const Text('浏览器下载'),
+        ),
     ];
   }
 }

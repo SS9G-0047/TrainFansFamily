@@ -38,7 +38,7 @@ class AppMeta {
   static const String email = '';
 
   /// 应用图标资源路径
-  static const String? logoAsset = 'lib/assets/icon/logo_1024.png';
+  static const String logoAsset = 'lib/assets/icon/logo_1024.png';
 
   /// GitHub 仓库地址（二维码内容也取自这里）
   static const String repoUrl = 'https://github.com/SS9G-0047/TrainFansFamily';
@@ -253,7 +253,7 @@ class _AppLogo extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: cs.primary.withOpacity(0.28),
+            color: cs.primary.withValues(alpha: 0.28),
             blurRadius: 18,
             offset: const Offset(0, 8),
           ),
@@ -356,7 +356,7 @@ class _FeatureTile extends StatelessWidget {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: feature.accent.withOpacity(0.14),
+              color: feature.accent.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(13),
             ),
             child: Icon(feature.icon, color: feature.accent, size: 22),
@@ -533,7 +533,7 @@ class _DisclaimerCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
 
     return Card(
-      color: cs.primaryContainer.withOpacity(0.35),
+      color: cs.primaryContainer.withValues(alpha: 0.35),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -612,7 +612,7 @@ class _Chip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: c.withOpacity(0.12),
+        color: c.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Row(
@@ -723,7 +723,7 @@ class _RailCurvePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
       ..strokeCap = StrokeCap.round
-      ..color = _nodeColor.withOpacity(0.35);
+      ..color = _nodeColor.withValues(alpha: 0.35);
 
     final path = Path()
       ..moveTo(-10, size.height * 0.78)
@@ -735,11 +735,11 @@ class _RailCurvePainter extends CustomPainter {
 
     canvas.drawPath(_dashPath(path, dash: 7, gap: 6), curve);
 
-    final node = Paint()..color = _nodeColor.withOpacity(0.55);
+    final node = Paint()..color = _nodeColor.withValues(alpha: 0.55);
     final ring = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
-      ..color = _nodeColor.withOpacity(0.5);
+      ..color = _nodeColor.withValues(alpha: 0.5);
 
     const points = [0.16, 0.48, 0.84];
     for (int i = 0; i < points.length; i++) {

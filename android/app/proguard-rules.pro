@@ -10,3 +10,9 @@
 # MapLibre 必须保留，否则release地图闪退
 -keep class org.maplibre.android.** { *; }
 -dontwarn org.maplibre.android.**
+
+-dontwarn java.beans.BeanInfo
+-dontwarn java.beans.FeatureDescriptor
+-dontwarn java.beans.IntrospectionException
+-dontwarn java.beans.Introspector
+-dontwarn java.beans.PropertyDescriptor

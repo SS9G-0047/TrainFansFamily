@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -322,13 +324,15 @@ class A11ySwitchListTile extends StatelessWidget {
       value: value,
       onChanged: (newValue) {
         onChanged(newValue);
-        try {
+        // 部分机型缺少 primaryColor 会抛 PlatformException，这里吞掉避免
+        // 每次切换开关都冒出一条未捕获异常
+        unawaited(
           SystemChrome.setApplicationSwitcherDescription(
             ApplicationSwitcherDescription(
               label: '$title ${newValue ? "已开启" : "已关闭"}',
             ),
-          );
-        } catch (_) {}
+          ).catchError((Object _) {}),
+        );
       },
       title: ResponsiveText(title, style: Theme.of(context).textTheme.titleMedium),
       subtitle: subtitle != null

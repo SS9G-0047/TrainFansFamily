@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:train_fans_family/pages/train_search_page.dart';
 import '../memorial/railway_memorial_page.dart';
 import '../models/function_item.dart';
+import '../services/announcement_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/ble_warning_service.dart';
 import '../services/trip_service.dart';
 import '../services/update_service.dart';
 import '../theme/responsive_text.dart';
 import '../widgets/a11y.dart';
+import '../widgets/announcement_dialog.dart';
+import '../widgets/announcement_ticker.dart';
 import '../widgets/update_dialog.dart';
 import '../widgets/warning_widget.dart';
 import 'about_page.dart';
@@ -33,6 +36,7 @@ class _MyHomePageState extends State<MyHomePage> {
   final AppSettingsService _settings = AppSettingsService.instance;
   final TripService _tripService = TripService.instance;
   final UpdateService _updateService = UpdateService.instance;
+  final AnnouncementService _announcementService = AnnouncementService.instance;
   late final List<AppFunctionItem> functionList;
   bool _interruptedTripChecked = false;
   bool _updateChecked = false;
@@ -43,8 +47,10 @@ class _MyHomePageState extends State<MyHomePage> {
     _bleService.addListener(_refreshWarning);
     _settings.addListener(_refreshWarning);
     _tripService.addListener(_onTripServiceChanged);
+    _announcementService.addListener(_refreshWarning);
     _settings.load();
     _updateService.initialize();
+    _announcementService.load();
     functionList = [
       AppFunctionItem(
         icon: Icons.bluetooth_connected,
@@ -112,7 +118,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkInterruptedTrip();
-      _checkAppUpdate();
+      _startHomeTasks();
     });
   }
 
@@ -121,7 +127,39 @@ class _MyHomePageState extends State<MyHomePage> {
     _bleService.removeListener(_refreshWarning);
     _settings.removeListener(_refreshWarning);
     _tripService.removeListener(_onTripServiceChanged);
+    _announcementService.removeListener(_refreshWarning);
     super.dispose();
+  }
+
+  /// 首页启动流程：先处理公告弹窗，再做版本更新检查，避免两个弹窗叠在一起
+  Future<void> _startHomeTasks() async {
+    await _announcementService.load();
+    if (!mounted) return;
+    await _maybeShowAnnouncementPopup();
+    if (!mounted) return;
+    await _checkAppUpdate();
+  }
+
+  /// 弹窗公告：同一条公告默认只展示一次
+  Future<void> _maybeShowAnnouncementPopup() async {
+    final popup = _announcementService.popup;
+    if (popup == null || popup.id.isEmpty) {
+      debugPrint('[Announcement] 没有生效中的弹窗公告');
+      return;
+    }
+    if (await _announcementService.hasSeenPopup(popup.id)) {
+      debugPrint('[Announcement] 弹窗公告已展示过: ${popup.id}');
+      return;
+    }
+    if (!mounted) return;
+    // 已有别的弹窗在前台时这次先不弹，留给下次进入首页
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      debugPrint('[Announcement] 当前页面不是前台，跳过弹窗');
+      return;
+    }
+    debugPrint('[Announcement] 展示弹窗公告: ${popup.id}');
+    await AnnouncementDialog.show(context, popup);
+    await _announcementService.markPopupSeen(popup.id);
   }
 
   void _refreshWarning() {
@@ -224,6 +262,10 @@ class _MyHomePageState extends State<MyHomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_announcementService.tickers.isNotEmpty) ...[
+                AnnouncementTicker(items: _announcementService.tickers),
+                const SizedBox(height: 12),
+              ],
               if (_settings.homeWarningEnabled &&
                   defaultTargetPlatform != TargetPlatform.windows) ...[
                 buildWarningPanel(context, _bleService.warningTextList),

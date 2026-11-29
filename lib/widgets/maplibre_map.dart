@@ -30,6 +30,10 @@ String resolveMapStyle(String rawStyleJson) {
 const String kMapControllerJs = r'''
 window.createMapController = function(map, viewType) {
   var markers = [];
+  var trainMarkers = {};
+  var trainLabelBuildToken = 0;
+  var trainLayoutBound = false;
+  var trainLayoutRaf = null;
   var polylineCount = 0;
   var hasGesture = false;
   var ready = false;
@@ -56,10 +60,24 @@ window.createMapController = function(map, viewType) {
     }
   }
 
+  function mapState() {
+    var c = map.getCenter();
+    var b = map.getBounds();
+    return {
+      zoom: map.getZoom(),
+      lat: c.lat,
+      lng: c.lng,
+      bounds: {
+        west: b.getWest(), south: b.getSouth(),
+        east: b.getEast(), north: b.getNorth()
+      }
+    };
+  }
+
   function announceReady() {
     if (ready) return;
     flushPending();
-    sendEvent('ready');
+    sendEvent('ready', mapState());
   }
 
   map.on('styledata', announceReady);
@@ -137,8 +155,9 @@ window.createMapController = function(map, viewType) {
   }, { passive: true });
 
   map.on('moveend', function() {
-    var c = map.getCenter();
-    sendEvent('move', { hasGesture: hasGesture, zoom: map.getZoom(), lat: c.lat, lng: c.lng });
+    var payload = mapState();
+    payload.hasGesture = hasGesture;
+    sendEvent('move', payload);
     hasGesture = false;
   });
 
@@ -149,6 +168,155 @@ window.createMapController = function(map, viewType) {
     var srcId = 'markers-src-' + viewType;
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getSource(srcId)) map.removeSource(srcId);
+  }
+
+  function fillTrainLabel(label, lines) {
+    label.innerHTML = '';
+    lines.forEach(function(text, i) {
+      var row = document.createElement('div');
+      row.textContent = text;
+      row.style.cssText = i === 0
+        ? 'font:600 11px sans-serif;'
+        : 'font:10px sans-serif;color:#d9d9d9;';
+      label.appendChild(row);
+    });
+  }
+
+  function measureTrainLabel(item) {
+    item.labelW = item.label.offsetWidth;
+    item.labelH = item.label.offsetHeight;
+  }
+
+  function scheduleTrainLabelLayout() {
+    if (trainLayoutRaf !== null) return;
+    trainLayoutRaf = requestAnimationFrame(function() {
+      trainLayoutRaf = null;
+      layoutTrainLabels();
+    });
+  }
+
+  function overlapArea(a, b) {
+    var w = Math.min(a.r, b.r) - Math.max(a.l, b.l);
+    var h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+    return (w > 0 && h > 0) ? w * h : 0;
+  }
+
+  // 屏幕空间避让：文字互相重叠时换方向摆放（右/左/上/下），而不是隐藏车次
+  function layoutTrainLabels() {
+    if (!map) return;
+    var uids = Object.keys(trainMarkers);
+    if (uids.length === 0) return;
+
+    var items = uids.map(function(uid) {
+      var it = trainMarkers[uid];
+      var p = map.project(it.marker.getLngLat());
+      return { uid: uid, it: it, x: p.x, y: p.y };
+    });
+
+    items.sort(function(a, b) {
+      var ha = a.it.highlighted ? 0 : 1;
+      var hb = b.it.highlighted ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      var la = (a.it.level === undefined || a.it.level === null) ? 99 : a.it.level;
+      var lb = (b.it.level === undefined || b.it.level === null) ? 99 : b.it.level;
+      if (la !== lb) return la - lb;
+      if (a.y !== b.y) return a.y - b.y;
+      return a.uid < b.uid ? -1 : (a.uid > b.uid ? 1 : 0);
+    });
+
+    var canvas = map.getCanvas();
+    var vw = canvas.clientWidth || 0;
+    var vh = canvas.clientHeight || 0;
+
+    // 统一测量：所有文字写入后只触发一次重排，避免手机上逐条测量造成卡顿
+    items.forEach(function(q) {
+      if (q.it.needsMeasure || !q.it.labelW) {
+        measureTrainLabel(q.it);
+        q.it.needsMeasure = false;
+      }
+    });
+
+    // 先占住所有定位圆点，避免文字盖住别的车
+    var placed = [];
+    items.forEach(function(q) {
+      placed.push({ l: q.x - 6, t: q.y - 6, r: q.x + 6, b: q.y + 6 });
+    });
+
+    items.forEach(function(q) {
+      var it = q.it;
+      if (!it.labelW) measureTrainLabel(it);
+      var w = it.labelW || 40;
+      var h = it.labelH || 18;
+      var offsets = [
+        [12, -h / 2],
+        [-w - 12, -h / 2],
+        [12, -h - 10],
+        [12, 10],
+        [-w - 12, -h - 10],
+        [-w - 12, 10],
+        [12, -h - 34],
+        [12, 34]
+      ];
+
+      var order = [];
+      if (it.placement !== undefined && it.placement !== null) {
+        order.push(it.placement);
+      }
+      for (var i = 0; i < offsets.length; i++) {
+        if (order.indexOf(i) < 0) order.push(i);
+      }
+
+      var best = order[0];
+      var bestScore = Infinity;
+      for (var oi = 0; oi < order.length; oi++) {
+        var idx = order[oi];
+        var dx = offsets[idx][0];
+        var dy = offsets[idx][1];
+        var rect = {
+          l: q.x + dx - 1,
+          t: q.y + dy - 1,
+          r: q.x + dx + w + 1,
+          b: q.y + dy + h + 1
+        };
+        var score = 0;
+        for (var j = 0; j < placed.length; j++) {
+          score += overlapArea(rect, placed[j]);
+          if (score >= bestScore) break;
+        }
+        if (vw > 0 && vh > 0) {
+          score += (Math.max(0, -rect.l) + Math.max(0, rect.r - vw)) * h;
+          score += (Math.max(0, -rect.t) + Math.max(0, rect.b - vh)) * w;
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          best = idx;
+        }
+        if (score === 0) break;
+      }
+
+      it.placement = best;
+      var off = offsets[best];
+      it.label.style.transform = 'translate(' + (off[0] + 4.5) + 'px,' +
+        (off[1] + 4.5) + 'px)';
+      placed.push({
+        l: q.x + off[0] - 1,
+        t: q.y + off[1] - 1,
+        r: q.x + off[0] + w + 1,
+        b: q.y + off[1] + h + 1
+      });
+    });
+  }
+
+  function clearTrainMarkers() {
+    trainLabelBuildToken++;
+    if (trainLayoutRaf !== null) {
+      cancelAnimationFrame(trainLayoutRaf);
+      trainLayoutRaf = null;
+    }
+    Object.keys(trainMarkers).forEach(function(uid) {
+      trainMarkers[uid].marker.remove();
+    });
+    trainMarkers = {};
   }
 
   function clearPolylines() {
@@ -190,6 +358,174 @@ window.createMapController = function(map, viewType) {
       coords.push([lng + dLng, lat + dLat]);
     }
     return { type: 'Polygon', coordinates: [coords] };
+  }
+
+  var railwayScheme = 'standard';
+  var railOriginalColors = null;
+
+  function railLineLayers() {
+    var style = map.getStyle();
+    if (!style || !style.layers) return [];
+    return style.layers.filter(function(l) {
+      return l.type === 'line' && /^rw-.+-(under|ground|over)$/.test(l.id);
+    });
+  }
+
+  // OpenRailwayMap 最高速度配色（10 km/h 一档的颜色梯度）
+  function speedColorExpression() {
+    return ['case',
+      ['has', 'maxspeed'],
+      ['step', ['to-number', ['get', 'maxspeed'], -1],
+        '#808080',
+        0, '#0100CB',
+        11, '#001ECB',
+        21, '#003DCB',
+        31, '#005BCB',
+        41, '#007ACB',
+        51, '#0098CB',
+        61, '#00B7CB',
+        71, '#00CBC1',
+        81, '#00CBA2',
+        91, '#00CB84',
+        101, '#00CB66',
+        111, '#00CB47',
+        121, '#00CB29',
+        131, '#00CB0A',
+        141, '#14CB00',
+        151, '#33CB00',
+        161, '#51CB00',
+        171, '#70CB00',
+        181, '#8ECB00',
+        191, '#ADCB00',
+        201, '#CBCB00',
+        211, '#CBAD00',
+        221, '#CB8E00',
+        231, '#CB7000',
+        241, '#CB5100',
+        251, '#CB3300',
+        261, '#CB1400',
+        271, '#CB0007',
+        281, '#CB0025',
+        291, '#CB0044',
+        301, '#CB0062',
+        321, '#CB0081',
+        341, '#CB009F',
+        361, '#CB00BD',
+        381, '#BA00CB'
+      ],
+      '#808080'
+    ];
+  }
+
+  // OpenRailwayMap 电气化配色：按电流制式与电压区分
+  function electrificationColorExpression() {
+    var freq = ['to-number', ['get', 'frequency'], 0];
+    var volt = ['to-number', ['get', 'voltage'], 0];
+    return ['case',
+      ['!', ['has', 'electrified']], '#808080',
+      ['==', ['get', 'electrified'], 'no'], '#000000',
+      ['==', ['get', 'electrified'], 'rail'], '#797979',
+      ['!', ['has', 'voltage']], '#808080',
+      ['!', ['has', 'frequency']], '#808080',
+      ['==', freq, 0],
+      ['case',
+        ['<', volt, 750], '#FF79B8',
+        ['==', volt, 750], '#F930FF',
+        ['<', volt, 1000], '#D033FF',
+        ['==', volt, 1000], '#5C1CCB',
+        ['<', volt, 1500], '#007ACB',
+        ['==', volt, 1500], '#0098CB',
+        ['<', volt, 3000], '#00B7CB',
+        ['==', volt, 3000], '#0000FF',
+        '#1969FF'
+      ],
+      ['case',
+        ['<', volt, 15000], '#97FF2F',
+        ['<', volt, 25000], '#F1F100',
+        ['all', ['==', volt, 25000], ['==', freq, 50]], '#FF0000',
+        ['all', ['==', volt, 25000], ['==', freq, 60]], '#C00000',
+        '#FF9F19'
+      ]
+    ];
+  }
+
+  function applyRailwayScheme(scheme) {
+    var layers = railLineLayers();
+    if (layers.length === 0) return;
+    if (railOriginalColors === null) {
+      railOriginalColors = {};
+      layers.forEach(function(l) {
+        railOriginalColors[l.id] = map.getPaintProperty(l.id, 'line-color');
+      });
+    }
+
+    var casings = ['rw-casing-main', 'rw-casing', 'rw-hs-casing',
+      'rw-bridge-casing', 'rw-tunnel-base'];
+    casings.forEach(function(id) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility',
+          scheme === 'standard' ? 'visible' : 'none');
+      }
+    });
+
+    layers.forEach(function(l) {
+      if (scheme === 'speed') {
+        map.setPaintProperty(l.id, 'line-color', speedColorExpression());
+      } else if (scheme === 'electrified') {
+        map.setPaintProperty(l.id, 'line-color',
+          electrificationColorExpression());
+      } else {
+        map.setPaintProperty(l.id, 'line-color', railOriginalColors[l.id]);
+      }
+    });
+  }
+
+  // 全部列车用 WebGL 圆点渲染，只有少量车次用 DOM 气泡，避免手机上几百个
+  // DOM Marker 拖垮 WebView
+  function updateTrainDots(list) {
+    if (!map.getSource('tfm-trains')) {
+      map.addSource('tfm-trains', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      map.addLayer({
+        id: 'tfm-trains-dots',
+        type: 'circle',
+        source: 'tfm-trains',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 3.2, 12, 4.8],
+          'circle-color': ['get', 'color'],
+          'circle-stroke-width': 1.2,
+          'circle-stroke-color': '#ffffff'
+        }
+      });
+      map.on('click', 'tfm-trains-dots', function(e) {
+        var f = e.features && e.features[0];
+        if (f && f.properties && f.properties.uid) {
+          sendEvent('trainClick', { uid: f.properties.uid });
+        }
+      });
+      map.on('mouseenter', 'tfm-trains-dots', function() {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'tfm-trains-dots', function() {
+        map.getCanvas().style.cursor = '';
+      });
+    }
+
+    var features = [];
+    list.forEach(function(t) {
+      // 只有拿到标注文字的车才配 DOM 气泡，但圆点必须每趟车都画
+      if (!t || typeof t.lat !== 'number' || typeof t.lng !== 'number') return;
+      features.push({
+        type: 'Feature',
+        properties: { uid: t.uid, color: t.color || '#8fa3c8' },
+        geometry: { type: 'Point', coordinates: [t.lng, t.lat] }
+      });
+    });
+    map.getSource('tfm-trains').setData({
+      type: 'FeatureCollection', features: features
+    });
   }
 
   return {
@@ -275,6 +611,123 @@ window.createMapController = function(map, viewType) {
           });
         }
       });
+    },
+    setTrainMarkers: function(json) {
+      onReady(function() {
+        var list = JSON.parse(json);
+        updateTrainDots(list);
+
+        // 只为少量车次建 DOM 气泡：选中优先，其次等级高的，其余只保留圆点
+        // （老机型上 DOM 元素过多会拖慢浏览器主线程）
+        var maxLabels = map.getZoom() > 11 ? 40 : 24;
+        var labels = list.slice().sort(function(a, b) {
+          var ha = a.highlighted ? 0 : 1;
+          var hb = b.highlighted ? 0 : 1;
+          if (ha !== hb) return ha - hb;
+          var la = (a.level === undefined || a.level === null) ? 99 : a.level;
+          var lb = (b.level === undefined || b.level === null) ? 99 : b.level;
+          if (la !== lb) return la - lb;
+          return a.uid < b.uid ? -1 : (a.uid > b.uid ? 1 : 0);
+        }).slice(0, maxLabels);
+
+        var seen = {};
+        labels.forEach(function(t) {
+          if (t) seen[t.uid] = true;
+        });
+        Object.keys(trainMarkers).forEach(function(uid) {
+          if (!seen[uid]) {
+            trainMarkers[uid].marker.remove();
+            delete trainMarkers[uid];
+          }
+        });
+
+        // 分帧创建/更新气泡，避免一次性创建几十个 Marker 阻塞 WebView 主线程
+        var token = ++trainLabelBuildToken;
+        var index = 0;
+        function step() {
+          if (token !== trainLabelBuildToken) return;
+          var end = Math.min(index + 8, labels.length);
+          for (; index < end; index++) {
+            var t = labels[index];
+            if (!t || !t.lines || t.lines.length === 0) continue;
+            var key = t.lines.join('\n');
+            var item = trainMarkers[t.uid];
+
+            if (!item) {
+              var el = document.createElement('div');
+              el.style.cssText = 'position:absolute;left:0;top:0;width:9px;height:9px;pointer-events:auto;cursor:pointer;';
+
+              var dot = document.createElement('div');
+              dot.style.cssText = 'position:absolute;left:0;top:0;width:9px;height:9px;border-radius:50%;box-sizing:border-box;border:1.5px solid #fff;box-shadow:0 0 3px rgba(0,0,0,0.5);background:' + (t.color || '#8fa3c8') + ';';
+              el.appendChild(dot);
+
+              var label = document.createElement('div');
+              label.style.cssText = 'position:absolute;left:0;top:0;background:rgba(0,0,0,0.62);color:#fff;padding:2px 5px;border-radius:2px;white-space:nowrap;line-height:1.25;box-shadow:0 1px 3px rgba(0,0,0,0.35);will-change:transform;';
+              fillTrainLabel(label, t.lines);
+              el.appendChild(label);
+
+              // 注意：不能闭包引用循环变量 t（var 在整个 step 内共享，点击会拿到
+              // 本批次最后一趟车），uid 必须写到元素自身再从事件里读回。
+              el.dataset.uid = t.uid;
+              el.addEventListener('click', function(ev) {
+                ev.stopPropagation();
+                var self = ev.currentTarget;
+                var uid = self && self.dataset ? self.dataset.uid : '';
+                if (uid) sendEvent('trainClick', { uid: uid });
+              });
+
+              var marker = new maplibregl.Marker({
+                element: el, anchor: 'center'
+              }).setLngLat([t.lng, t.lat]).addTo(map);
+
+              var created = {
+                marker: marker,
+                dot: dot,
+                label: label,
+                key: key,
+                level: t.level,
+                highlighted: !!t.highlighted,
+                labelW: 0,
+                labelH: 0,
+                needsMeasure: true,
+                placement: null
+              };
+              label.style.transform = 'translate(12px,-8px)';
+              trainMarkers[t.uid] = created;
+            } else {
+              item.marker.setLngLat([t.lng, t.lat]);
+              item.level = t.level;
+              item.highlighted = !!t.highlighted;
+              if (item.key !== key) {
+                item.key = key;
+                fillTrainLabel(item.label, t.lines);
+                item.needsMeasure = true;
+              }
+              item.dot.style.background = t.color || '#8fa3c8';
+            }
+          }
+
+          if (index < labels.length) {
+            requestAnimationFrame(step);
+          } else {
+            if (!trainLayoutBound) {
+              trainLayoutBound = true;
+              map.on('moveend', scheduleTrainLabelLayout);
+              map.on('zoomend', scheduleTrainLabelLayout);
+              map.on('resize', scheduleTrainLabelLayout);
+            }
+            scheduleTrainLabelLayout();
+          }
+        }
+        step();
+      });
+    },
+    getBounds: function() {
+      var b = map.getBounds();
+      return {
+        west: b.getWest(), south: b.getSouth(),
+        east: b.getEast(), north: b.getNorth()
+      };
     },
     setPolylines: function(json) {
       onReady(function() {
@@ -391,9 +844,16 @@ window.createMapController = function(map, viewType) {
         });
       });
     },
+    setRailwayScheme: function(scheme) {
+      onReady(function() {
+        railwayScheme = scheme || 'standard';
+        applyRailwayScheme(railwayScheme);
+      });
+    },
     destroy: function() {
       if (touchTapTimer) clearTimeout(touchTapTimer);
       clearMarkers();
+      clearTrainMarkers();
       clearPolylines();
       clearCircles();
       clearStationLabels();
@@ -487,6 +947,37 @@ class MapStationLabel {
   };
 }
 
+/// 列车位置气泡：圆点 + 黑色背景多行标注
+///
+/// [lines] 第一行为车次，其余行为附加信息（下一站 / 正晚点 / 参考速度）。
+class MapTrainMarker {
+  final String uid;
+  final LatLng point;
+  final Color color;
+  final List<String> lines;
+  final int level;
+  final bool highlighted;
+
+  MapTrainMarker({
+    required this.uid,
+    required this.point,
+    required this.lines,
+    this.color = const Color(0xFF8FA3C8),
+    this.level = 99,
+    this.highlighted = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'uid': uid,
+    'lat': point.latitude,
+    'lng': point.longitude,
+    'color': _colorToHex(color),
+    'lines': lines,
+    'level': level,
+    'highlighted': highlighted,
+  };
+}
+
 String _colorToHex(Color c) {
   final red = (c.r * 255)
       .round()
@@ -511,6 +1002,21 @@ class _QueuedMapMove {
   final double zoom;
 
   const _QueuedMapMove(this.center, this.zoom);
+}
+
+/// 地图可视范围（经纬度，与地图坐标系一致）
+class MapBounds {
+  final double west;
+  final double south;
+  final double east;
+  final double north;
+
+  const MapBounds({
+    required this.west,
+    required this.south,
+    required this.east,
+    required this.north,
+  });
 }
 
 class MapLibreController {
@@ -540,6 +1046,11 @@ class MapLibreController {
     _impl.move(center.latitude, center.longitude, zoom);
   }
 
+  /// 切换铁路线网配色：standard / speed / electrified
+  void setRailwayScheme(String scheme) {
+    _impl?.setRailwayScheme(scheme);
+  }
+
   void _flushPendingMoves() {
     if (!_isReady || _impl == null || _pendingMoves.isEmpty) return;
     final pending = List<_QueuedMapMove>.from(_pendingMoves);
@@ -559,6 +1070,25 @@ class MapLibreController {
     if (c == null) return LatLng(0, 0);
     return LatLng(c['lat'] as double, c['lng'] as double);
   }
+
+  /// 当前可视范围；地图尚未就绪时返回 null
+  MapBounds? get bounds {
+    final b = _impl?.bounds;
+    if (b is! Map) return null;
+    final west = b['west'];
+    final south = b['south'];
+    final east = b['east'];
+    final north = b['north'];
+    if (west is! num || south is! num || east is! num || north is! num) {
+      return null;
+    }
+    return MapBounds(
+      west: west.toDouble(),
+      south: south.toDouble(),
+      east: east.toDouble(),
+      north: north.toDouble(),
+    );
+  }
 }
 
 typedef MapTapCallback = void Function(LatLng point);
@@ -571,8 +1101,11 @@ class MapLibreMapWidget extends StatefulWidget {
   final List<MapPolyline> polylines;
   final List<MapCircle> circles;
   final List<MapStationLabel> stationLabels;
+  final List<MapTrainMarker> trainMarkers;
   final MapTapCallback? onMapTap;
   final MapMoveCallback? onPositionChanged;
+  final ValueChanged<String>? onTrainTap;
+  final VoidCallback? onMapReady;
   final MapLibreController? controller;
 
   const MapLibreMapWidget({
@@ -583,8 +1116,11 @@ class MapLibreMapWidget extends StatefulWidget {
     this.polylines = const [],
     this.circles = const [],
     this.stationLabels = const [],
+    this.trainMarkers = const [],
     this.onMapTap,
     this.onPositionChanged,
+    this.onTrainTap,
+    this.onMapReady,
     this.controller,
   });
 

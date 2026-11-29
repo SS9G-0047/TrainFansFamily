@@ -38,6 +38,10 @@ abstract class _WebViewAdapter {
   Future<void> clearCache();
   Widget buildWidget();
   void dispose();
+
+  /// 列车数据体积大且每 2 秒刷新，支持本地 HTTP 的端可以绕开 URL 桥接。
+  /// 返回 true 表示已接管，调用方不必再下发 JavaScript。
+  bool pushTrainMarkers(String json) => false;
 }
 
 class _WebViewFlutterAdapter implements _WebViewAdapter {
@@ -49,12 +53,49 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
   int _cmdSeq = 0;
   Timer? _msgPollingTimer;
   bool _msgPollingStarted = false;
+  DateTime? _lastCmdAt;
+
+  // 列车标注数据由页面主动从本地 HTTP 拉取，避免每次都通过 URL 哈希触发页面导航
+  String _trainPayload = '[]';
+  int _trainSeq = 0;
+  int _trainAckSeq = 0;
+  bool _trainHttpSupported = true;
+  Timer? _trainAckTimer;
 
   // 命令队列：防止并发调用导致 cmdId 重复，以及 hash 变化太快导致事件丢失
   final List<String> _cmdQueue = [];
   bool _cmdQueueProcessing = false;
 
   _WebViewFlutterAdapter() : controller = wv_flutter.WebViewController();
+
+  /// 本地 HTTP 拉取不可用时回调，让上层改用 JavaScript 下发
+  void Function()? onTrainFetchUnavailable;
+
+  @override
+  bool pushTrainMarkers(String json) {
+    if (!_trainHttpSupported) return false;
+    if (json == _trainPayload) return true;
+    _trainPayload = json;
+    _trainSeq++;
+    if (_trainAckSeq == 0) {
+      // 首包发出后等页面确认，长时间没有确认说明本地接口拉不通，回退走 JS
+      _trainAckTimer?.cancel();
+      _trainAckTimer = Timer(const Duration(seconds: 4), () {
+        if (_trainAckSeq > 0 || !_trainHttpSupported) return;
+        _trainHttpSupported = false;
+        debugPrint('[MapLibre-trains] local /trains not acked, fallback to JS');
+        onTrainFetchUnavailable?.call();
+      });
+    }
+    return true;
+  }
+
+  void ackTrainMarkers(int seq) {
+    if (seq <= 0) return;
+    _trainAckSeq = seq;
+    _trainAckTimer?.cancel();
+    _trainAckTimer = null;
+  }
 
   @override
   Future<void> setJavaScriptMode(bool unrestricted) async {
@@ -128,10 +169,31 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _htmlServer = server;
     server.listen((request) async {
-      request.response.headers.contentType = ContentType.html;
-      request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      request.response.write(modifiedHtml);
-      await request.response.close();
+      try {
+        // 列车标注数据：页面自己轮询本地接口，几十 KB 的 JSON 不再塞进 URL 里
+        if (request.uri.path == '/trains') {
+          request.response.headers
+              .set(HttpHeaders.cacheControlHeader, 'no-store');
+          final since =
+              int.tryParse(request.uri.queryParameters['seq'] ?? '') ?? -1;
+          if (since == _trainSeq) {
+            request.response.statusCode = HttpStatus.noContent;
+            await request.response.close();
+            return;
+          }
+          request.response.statusCode = HttpStatus.ok;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"seq":$_trainSeq,"markers":$_trainPayload}');
+          await request.response.close();
+          return;
+        }
+        request.response.headers.contentType = ContentType.html;
+        request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        request.response.write(modifiedHtml);
+        await request.response.close();
+      } catch (e) {
+        debugPrint('[MapLibre-http] $e');
+      }
     });
     await controller.loadRequest(
       Uri(scheme: 'http', host: '127.0.0.1', port: server.port, path: '/'),
@@ -248,6 +310,41 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
   } else {
     checkHashCmd();
   }
+
+  // === 列车标注：轮询本地 HTTP 接口，不走 URL 桥接 ===
+  // 数据量大（屏幕内可能几百趟车）、每 2 秒刷新一次，塞进 URL 触发页面导航
+  // 在 GeckoView 上非常慢，改成同源 fetch 后由页面自己接管。
+  var __trainSeq = -1;
+  var __trainPollBusy = false;
+  function pollTrains() {
+    if (__trainPollBusy) return;
+    if (!window.__mapCtrl || !window.__mapCtrl.setTrainMarkers) {
+      setTimeout(pollTrains, 200);
+      return;
+    }
+    __trainPollBusy = true;
+    fetch('/trains?seq=' + __trainSeq, { cache: 'no-store' })
+      .then(function(resp) {
+        if (resp.status !== 200) return null;
+        return resp.json();
+      })
+      .then(function(data) {
+        if (!data || typeof data.seq !== 'number') return;
+        __trainSeq = data.seq;
+        window.__mapCtrl.setTrainMarkers(JSON.stringify(data.markers));
+        try {
+          window.flutterMapEvent.postMessage(JSON.stringify({
+            type: 'trainsApplied', data: { seq: data.seq }
+          }));
+        } catch (e) {}
+      })
+      .catch(function() {})
+      .then(function() {
+        __trainPollBusy = false;
+        setTimeout(pollTrains, 400);
+      });
+  }
+  pollTrains();
 })();
 </script>
 ''';
@@ -290,8 +387,13 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
     // 同步递增序号（在任何 await 之前），确保每个命令有唯一 ID
     _cmdSeq++;
     final cmdId = _cmdSeq;
-    final codeBytes = utf8.encode(code);
-    final codeB64 = base64Encode(codeBytes);
+    _lastCmdAt = DateTime.now();
+    // 同一条命令会同时走 hash 与脚本注入两条路，用批次号在页面侧去重，
+    // 避免每 2 秒把同一批列车指令执行两遍（手机端双份重排非常卡）
+    final guardedCode =
+        'if (window.__mapCmdSeq !== $cmdId) { window.__mapCmdSeq = $cmdId;\n'
+        '$code\n}';
+    final codeB64 = base64Encode(utf8.encode(guardedCode));
     try {
       final currentUrl = await controller.currentUrl();
       if (currentUrl != null && currentUrl.isNotEmpty) {
@@ -304,10 +406,10 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
     } catch (e) {
       debugPrint('[MapLibre-js-hash-error] $e');
     }
-    
+
     // 同时也用 script 注入方式尝试（双保险）
     try {
-      final codeJson = jsonEncode(code);
+      final codeJson = jsonEncode(guardedCode);
       final wrapped = '''
 (function() {
   var s = document.createElement('script');
@@ -318,7 +420,7 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
 ''';
       await controller.runJavaScript(wrapped);
     } catch (e) {
-      // script 注入可能在 GeckoView 中不工作，忽略
+      // script 注入在 GeckoView 中不工作，忽略
     }
   }
 
@@ -378,7 +480,14 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
       if (_cmdQueue.isNotEmpty) return;
       // 如果当前 hash 已经是 cmd: 开头，说明之前的命令还没处理
       if (uri.fragment.startsWith('cmd:')) return;
-      
+      // 刚下发过命令的话，消息在那轮 drain 里已经取走了，不用再发一次导航
+      final lastCmdAt = _lastCmdAt;
+      if (lastCmdAt != null &&
+          DateTime.now().difference(lastCmdAt) <
+              const Duration(milliseconds: 1500)) {
+        return;
+      }
+
       _cmdSeq++;
       final cmdId = _cmdSeq;
       const flushCode = 'window.__flushMsgsToHash && window.__flushMsgsToHash();';
@@ -387,7 +496,7 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
       final newFragment = 'cmd:$cmdId:$codeB64';
       final newUri = uri.replace(fragment: newFragment);
       await controller.loadRequest(newUri);
-      
+
       // 等页面执行并修改 hash
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await _drainMessagesFromHash();
@@ -408,6 +517,8 @@ class _WebViewFlutterAdapter implements _WebViewAdapter {
   void dispose() {
     _msgPollingTimer?.cancel();
     _msgPollingTimer = null;
+    _trainAckTimer?.cancel();
+    _trainAckTimer = null;
     final server = _htmlServer;
     _htmlServer = null;
     if (server != null) unawaited(server.close(force: true));
@@ -418,6 +529,9 @@ class _WebViewAllAdapter implements _WebViewAdapter {
   final wv_all.WebViewController controller;
 
   _WebViewAllAdapter() : controller = wv_all.WebViewController();
+
+  @override
+  bool pushTrainMarkers(String json) => false;
 
   @override
   Future<void> setJavaScriptMode(bool unrestricted) async {
@@ -534,6 +648,13 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
 
       _webController = controller;
       _ctrlImpl._webView = controller;
+      if (controller is _WebViewFlutterAdapter) {
+        // 本地 /trains 接口不通时退回 JavaScript 下发，避免手机上不显示列车
+        controller.onTrainFetchUnavailable = () {
+          _lastTrainMarkersJson = null;
+          _updateTrainMarkers();
+        };
+      }
       if (mounted) setState(() {});
 
       await controller.loadHtmlString(
@@ -1102,8 +1223,20 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
       switch (type) {
         case 'ready':
           _mapReady = true;
+          _lastTrainMarkersJson = null;
+          if (data['zoom'] is num) {
+            _ctrlImpl._zoom = (data['zoom'] as num).toDouble();
+          }
+          if (data['lat'] is num && data['lng'] is num) {
+            _ctrlImpl._center = {
+              'lat': (data['lat'] as num).toDouble(),
+              'lng': (data['lng'] as num).toDouble(),
+            };
+          }
+          _ctrlImpl._bounds = _readBounds(data['bounds']);
           widget.controller?.attach(_ctrlImpl);
           _updateAll();
+          widget.onMapReady?.call();
           break;
         case 'tap':
           widget.onMapTap?.call(
@@ -1123,7 +1256,23 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
               'lng': (data['lng'] as num).toDouble(),
             };
           }
+          _ctrlImpl._bounds = _readBounds(data['bounds']);
           widget.onPositionChanged?.call(data['hasGesture'] == true);
+          break;
+        case 'trainClick':
+          final uid = data['uid'] as String?;
+          if (uid != null && uid.isNotEmpty) {
+            widget.onTrainTap?.call(uid);
+          }
+          break;
+        case 'trainsApplied':
+          final seq = data['seq'];
+          if (seq is num) {
+            final adapter = _webController;
+            if (adapter is _WebViewFlutterAdapter) {
+              adapter.ackTrainMarkers(seq.toInt());
+            }
+          }
           break;
         case 'markerClick':
           final id = data['id'] as String;
@@ -1238,6 +1387,7 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
     _updatePolylines();
     _updateCircles();
     _updateStationLabels();
+    _updateTrainMarkers();
   }
 
   void _updateMarkers() {
@@ -1273,10 +1423,51 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
     );
   }
 
+  String? _lastTrainMarkersJson;
+
+  void _updateTrainMarkers() {
+    if (!_mapReady) return;
+    final json =
+        jsonEncode(widget.trainMarkers.map((t) => t.toJson()).toList());
+    // 数据没变就不必再走一遍「URL 哈希 + 注入脚本」的桥接
+    if (json == _lastTrainMarkersJson) return;
+    _lastTrainMarkersJson = json;
+    // Android 走本地 HTTP 由页面自己拉取（快），其他端照旧下发 JavaScript
+    if (_webController?.pushTrainMarkers(json) ?? false) return;
+    _runJs(
+      "window.__mapCtrl && window.__mapCtrl.setTrainMarkers(${jsonEncode(json)});",
+    );
+  }
+
+  Map<String, double>? _readBounds(dynamic raw) {
+    if (raw is! Map) return null;
+    final west = raw['west'];
+    final south = raw['south'];
+    final east = raw['east'];
+    final north = raw['north'];
+    if (west is! num || south is! num || east is! num || north is! num) {
+      return null;
+    }
+    return {
+      'west': west.toDouble(),
+      'south': south.toDouble(),
+      'east': east.toDouble(),
+      'north': north.toDouble(),
+    };
+  }
+
   @override
   void didUpdateWidget(MapLibreMapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _updateAll();
+    if (!identical(oldWidget.markers, widget.markers)) _updateMarkers();
+    if (!identical(oldWidget.polylines, widget.polylines)) _updatePolylines();
+    if (!identical(oldWidget.circles, widget.circles)) _updateCircles();
+    if (!identical(oldWidget.stationLabels, widget.stationLabels)) {
+      _updateStationLabels();
+    }
+    if (!identical(oldWidget.trainMarkers, widget.trainMarkers)) {
+      _updateTrainMarkers();
+    }
   }
 
   @override
@@ -1330,6 +1521,7 @@ class _MobileControllerImpl {
   _WebViewAdapter? _webView;
   double _zoom;
   Map<String, double> _center;
+  Map<String, double>? _bounds;
 
   _MobileControllerImpl(this._zoom, this._center);
 
@@ -1342,6 +1534,14 @@ class _MobileControllerImpl {
     );
   }
 
+  void setRailwayScheme(String scheme) {
+    _runWebViewJavaScript(
+      _webView,
+      "window.__mapCtrl && window.__mapCtrl.setRailwayScheme('$scheme');",
+    );
+  }
+
   double get zoom => _zoom;
   Map<String, double> get center => _center;
+  Map<String, double>? get bounds => _bounds;
 }
