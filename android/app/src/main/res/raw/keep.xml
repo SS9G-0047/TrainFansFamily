@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  语音播报音频通过 resources.getIdentifier 动态取资源名，
+  资源压缩器无法识别引用关系，必须在发布包中显式保留，
+  否则 res/raw 下的音频会被全部移除，导致试听和预警播报无声。
+-->
+<resources
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/*" />

@@ -52,6 +52,11 @@ class WarningNotificationService {
   }) async {
     await initialize();
 
+    // 来车预警范围内时震动提醒（不受语音播报开关影响）
+    if (playSound) {
+      unawaited(_tts.vibrateWarning());
+    }
+
     // 语音朗读预警信息：嘟嘟嘟 + 线路/方向/车次 + 接近
     if (playSound && _settings.voiceBroadcastEnabled) {
       unawaited(_tts.speakWarning(message));

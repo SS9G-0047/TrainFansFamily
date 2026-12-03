@@ -10,11 +10,14 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.media.AudioManager
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -351,6 +354,10 @@ class MainActivity : FlutterActivity() {
                         stopSpeak()
                         result.success(null)
                     }
+                    "vibrateWarning" -> {
+                        vibrateWarning()
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -378,11 +385,17 @@ class MainActivity : FlutterActivity() {
     }
 
     /// 创建并 prepare 一个 MediaPlayer。
+    /// 使用闹钟音频流，手机静音/振动模式下仍能播报预警语音。
     private fun createPlayer(resId: Int): MediaPlayer? {
         return try {
             val afd = resources.openRawResourceFd(resId)
             val player = MediaPlayer()
-            player.setAudioStreamType(AudioManager.STREAM_RING)
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
             player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             afd.close()
             player.prepare()
@@ -463,6 +476,28 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
         audioPlayer = null
         audioQueue.clear()
+    }
+
+    /// 预警震动：两短一长，提示收到来车预警。
+    private fun vibrateWarning() {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        if (!vibrator.hasVibrator()) return
+
+        val pattern = longArrayOf(0, 300, 150, 300, 150, 500)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // endregion

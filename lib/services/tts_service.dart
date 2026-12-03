@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/ble_warning_message.dart';
@@ -22,6 +23,8 @@ import '../models/ble_warning_message.dart';
 /// - male_approach.wav   接近（男声）
 /// - female_approach.wav 接近（女声）
 /// - sound_test.mp3      声音自检
+///
+/// 注意：语音与震动仅在 Android 端实现，其他平台调用时静默忽略。
 class TtsService {
   TtsService._();
 
@@ -30,20 +33,43 @@ class TtsService {
     'com.example.train_fans_family/tts',
   );
 
+  static bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   /// 播放预警语音。
   /// 车次为空时不播放。
   Future<void> speakWarning(BleWarningMessage message) async {
+    if (!_isAndroid) return;
     final trainNo = _cleanField(message.trainNo);
     if (trainNo.isEmpty) return;
-    await _channel.invokeMethod<void>('speakWarning', {
-      'direction': message.direction,
-      'trainNo': trainNo,
-    });
+    try {
+      await _channel.invokeMethod<void>('speakWarning', {
+        'direction': message.direction,
+        'trainNo': trainNo,
+      });
+    } on MissingPluginException {
+      return;
+    }
   }
 
   /// 停止播放。
   Future<void> stopSpeak() async {
-    await _channel.invokeMethod<void>('stopSpeak');
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('stopSpeak');
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  /// 预警震动：两短一长，提示收到来车预警。
+  Future<void> vibrateWarning() async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('vibrateWarning');
+    } on MissingPluginException {
+      return;
+    }
   }
 
   /// 清理字段：去除空值占位符。
