@@ -39,22 +39,25 @@ dependencies:
   shared_preferences: ^2.2.2
   url_launcher: ^6.3.1
   coordtransform: ^1.0.2
-  webview_flutter: ^4.10.0
-  webview_flutter_geckoview: ^0.0.1+2
-  webview_all: ^1.4.1
+  webview_platform_interface: ^1.5.5
+  webview_all_windows: ^1.5.5
+  webview_all_linux: ^1.5.5
+  webview_all_wkwebview: ^1.5.5
   geolocator: ^14.0.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   http: ^1.6.0
-  flutter_map: ^8.3.2
   package_info_plus: ^10.2.1
   dio: ^5.7.0
   qr_flutter: ^4.1.0
   share_plus: ^13.0.0
   file_picker: ^13.4.0
   pasteboard: ^0.3.0
+  maplibre_gl: ^0.28.1
+  cryptography: ^2.9.0
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:
@@ -69,6 +72,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  msix: ^3.18.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -129,3 +133,27 @@ flutter_launcher_icons:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# ── Microsoft Store（MSIX）打包 ──────────────────────────────────────────────
+# 本地测试安装包：dart run tool/build.dart msix
+# 商店上传包：   dart run tool/build.dart msix --store    （不签名，由 Store 签名）
+#
+# 上架前必须把下面带 TODO 的项替换为 Partner Center > 产品 > 产品标识 里的真实值：
+#   identity_name          → Package/Identity/Name
+#   publisher              → Package/Properties/Publisher（CN=...）
+#   publisher_display_name → Package/Properties/PublisherDisplayName
+msix_config:
+  display_name: 车迷驿
+  publisher_display_name: SS9G-0047
+  identity_name: com.railfantown.trainfansfamily
+  # publisher: CN=00000000-0000-0000-0000-000000000000  # TODO: 上架时取消注释并换成 Store 的 Publisher
+  # 四段式，第四段必须为 0（Store 硬性要求）；由 tool/set_version.py 按「主.次.构建号.0」自动同步
+  msix_version: 1.0.5.0
+  logo_path: lib/assets/icon/logo_1024.png
+  capabilities: internetClient, internetClientServer, privateNetworkClientServer, location
+  languages: zh-CN, en-US
+  os_min_version: 10.0.17763.0
+  store: false
+  # 本地测试只需把自签证书装一次：dart run msix:create --install-certificate true
+  # 默认关闭，避免脚本/CI 打包时卡在交互式确认
+  install_certificate: false

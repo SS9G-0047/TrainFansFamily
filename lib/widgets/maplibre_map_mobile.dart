@@ -7,10 +7,8 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:latlong2/latlong.dart';
-// Android 使用 GeckoView (Firefox 引擎)，Windows 使用 webview_all
-import 'package:webview_flutter/webview_flutter.dart' as wv_flutter;
-import 'package:webview_flutter_geckoview/webview_flutter_geckoview.dart';
-import 'package:webview_all/webview_all.dart' as wv_all;
+// 桌面端（Windows/Linux/macOS）回退方案使用平台 WebView 实现
+import 'package:webview_platform_interface/webview_platform_interface.dart';
 
 import 'maplibre_map.dart';
 import '../config/app_endpoints.dart';
@@ -44,491 +42,14 @@ abstract class _WebViewAdapter {
   bool pushTrainMarkers(String json) => false;
 }
 
-class _WebViewFlutterAdapter implements _WebViewAdapter {
-  final wv_flutter.WebViewController controller;
-  HttpServer? _htmlServer;
-  final Map<String, void Function(String)> _channelCallbacks = {};
-  bool _urlBridgeInitialized = false;
-  void Function(dynamic)? _userConsoleCallback;
-  int _cmdSeq = 0;
-  Timer? _msgPollingTimer;
-  bool _msgPollingStarted = false;
-  DateTime? _lastCmdAt;
-
-  // 列车标注数据由页面主动从本地 HTTP 拉取，避免每次都通过 URL 哈希触发页面导航
-  String _trainPayload = '[]';
-  int _trainSeq = 0;
-  int _trainAckSeq = 0;
-  bool _trainHttpSupported = true;
-  Timer? _trainAckTimer;
-
-  // 命令队列：防止并发调用导致 cmdId 重复，以及 hash 变化太快导致事件丢失
-  final List<String> _cmdQueue = [];
-  bool _cmdQueueProcessing = false;
-
-  _WebViewFlutterAdapter() : controller = wv_flutter.WebViewController();
-
-  /// 本地 HTTP 拉取不可用时回调，让上层改用 JavaScript 下发
-  void Function()? onTrainFetchUnavailable;
-
-  @override
-  bool pushTrainMarkers(String json) {
-    if (!_trainHttpSupported) return false;
-    if (json == _trainPayload) return true;
-    _trainPayload = json;
-    _trainSeq++;
-    if (_trainAckSeq == 0) {
-      // 首包发出后等页面确认，长时间没有确认说明本地接口拉不通，回退走 JS
-      _trainAckTimer?.cancel();
-      _trainAckTimer = Timer(const Duration(seconds: 4), () {
-        if (_trainAckSeq > 0 || !_trainHttpSupported) return;
-        _trainHttpSupported = false;
-        debugPrint('[MapLibre-trains] local /trains not acked, fallback to JS');
-        onTrainFetchUnavailable?.call();
-      });
-    }
-    return true;
-  }
-
-  void ackTrainMarkers(int seq) {
-    if (seq <= 0) return;
-    _trainAckSeq = seq;
-    _trainAckTimer?.cancel();
-    _trainAckTimer = null;
-  }
-
-  @override
-  Future<void> setJavaScriptMode(bool unrestricted) async {
-    await controller.setJavaScriptMode(
-      unrestricted
-          ? wv_flutter.JavaScriptMode.unrestricted
-          : wv_flutter.JavaScriptMode.disabled,
-    );
-  }
-
-  Future<void> _ensureUrlBridge() async {
-    if (_urlBridgeInitialized) return;
-    _urlBridgeInitialized = true;
-    final delegate = wv_flutter.NavigationDelegate(
-      onNavigationRequest: (request) async {
-        final uri = Uri.tryParse(request.url);
-        if (uri != null && uri.scheme == 'jsbridge') {
-          // 格式：jsbridge://channelName/message  (message 是 base64 编码)
-          final channel = uri.host;
-          final payloadBase64 = uri.path.replaceFirst('/', '');
-          try {
-            final payload = utf8.decode(base64Decode(payloadBase64));
-            final cb = _channelCallbacks[channel];
-            if (cb != null) {
-              cb(payload);
-            }
-          } catch (_) {}
-          return wv_flutter.NavigationDecision.prevent;
-        }
-        return wv_flutter.NavigationDecision.navigate;
-      },
-      onPageFinished: (url) {
-        // 页面加载完成后再启动轮询，避免干扰页面加载
-        debugPrint('[MapLibre-bridge] Page finished loading: $url');
-        _startMsgPolling();
-      },
-    );
-    await controller.setNavigationDelegate(delegate);
-  }
-
-  @override
-  Future<void> addJavaScriptChannel(
-    String name, {
-    required void Function(String) onMessageReceived,
-  }) async {
-    _channelCallbacks[name] = onMessageReceived;
-    await _ensureUrlBridge();
-    // 注意：不调用 controller.addJavaScriptChannel()
-    // GeckoView 的 channel 在 content script 上下文，页面访问不到，
-    // 我们用自定义 URL scheme (jsbridge://) 做桥接
-  }
-
-  @override
-  Future<void> setOnConsoleMessage(void Function(dynamic) callback) async {
-    try {
-      await controller.setOnConsoleMessage((msg) => callback(msg));
-    } on UnimplementedError {
-      // GeckoView 未实现 setOnConsoleMessage，忽略
-      _userConsoleCallback = callback;
-    }
-  }
-
-  @override
-  Future<void> loadHtmlString(String html, {String? baseUrl}) async {
-    // 在 </head> 前注入 jsbridge URL 桥接代码，确保页面 JS 一开始就能用
-    final bridgeScript = _buildBridgeScript();
-    final modifiedHtml = html.replaceFirst(
-      '</head>',
-      '$bridgeScript</head>',
-    );
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _htmlServer = server;
-    server.listen((request) async {
-      try {
-        // 列车标注数据：页面自己轮询本地接口，几十 KB 的 JSON 不再塞进 URL 里
-        if (request.uri.path == '/trains') {
-          request.response.headers
-              .set(HttpHeaders.cacheControlHeader, 'no-store');
-          final since =
-              int.tryParse(request.uri.queryParameters['seq'] ?? '') ?? -1;
-          if (since == _trainSeq) {
-            request.response.statusCode = HttpStatus.noContent;
-            await request.response.close();
-            return;
-          }
-          request.response.statusCode = HttpStatus.ok;
-          request.response.headers.contentType = ContentType.json;
-          request.response.write('{"seq":$_trainSeq,"markers":$_trainPayload}');
-          await request.response.close();
-          return;
-        }
-        request.response.headers.contentType = ContentType.html;
-        request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-        request.response.write(modifiedHtml);
-        await request.response.close();
-      } catch (e) {
-        debugPrint('[MapLibre-http] $e');
-      }
-    });
-    await controller.loadRequest(
-      Uri(scheme: 'http', host: '127.0.0.1', port: server.port, path: '/'),
-    );
-  }
-
-  String _buildBridgeScript() {
-    if (_channelCallbacks.isEmpty) return '';
-    final channelList = _channelCallbacks.keys.toList();
-    final channelsJs = jsonEncode(channelList);
-    return '''
-<script>
-(function() {
-  var channels = $channelsJs;
-  // === 页面 → Dart 消息队列 ===
-  window.__outgoingMsgQueue = [];
-  function enqueueMsg(chName, msg) {
-    window.__outgoingMsgQueue.push({ ch: chName, msg: String(msg) });
-    // 尝试用 iframe 方式（更快，如果 NavigationDelegate 支持的话）
-    try {
-      var encoded = btoa(unescape(encodeURIComponent(String(msg))));
-      var iframe = document.getElementById('__jsbridge_iframe__');
-      if (!iframe) {
-        iframe = document.createElement('iframe');
-        iframe.id = '__jsbridge_iframe__';
-        iframe.style.display = 'none';
-        document.documentElement.appendChild(iframe);
-      }
-      iframe.src = 'jsbridge://' + chName + '/' + encoded;
-    } catch(e) {}
-  }
-
-  channels.forEach(function(chName) {
-    // 如果原生 channel 已存在（标准 WebView），包装一下
-    if (window[chName] && typeof window[chName].postMessage === 'function') {
-      var origPost = window[chName].postMessage.bind(window[chName]);
-      window[chName].postMessage = function(msg) {
-        enqueueMsg(chName, msg);
-        try { origPost(msg); } catch(e) {}
-      };
-      return;
-    }
-    // 否则创建我们的 channel 对象
-    window[chName] = {
-      postMessage: function(msg) {
-        enqueueMsg(chName, msg);
-      }
-    };
-  });
-
-  // === Dart → 页面：监听 hash 变化执行命令 ===
-  var _lastProcessedCmdId = '';
-  
-  function decodeB64(str) {
-    try {
-      return decodeURIComponent(escape(atob(str)));
-    } catch(e) {
-      console.error('base64 decode failed:', e);
-      return '';
-    }
-  }
-
-  function checkHashCmd() {
-    var hash = window.location.hash;
-    var prefix = '#cmd:';
-    if (hash.indexOf(prefix) !== 0) return;
-    var payload = hash.substring(prefix.length);
-    // 格式: seq:base64code
-    var sepIdx = payload.indexOf(':');
-    if (sepIdx < 0) return;
-    var cmdId = payload.substring(0, sepIdx);
-    if (cmdId === _lastProcessedCmdId) return; // 避免重复执行
-    _lastProcessedCmdId = cmdId;
-    var b64 = payload.substring(sepIdx + 1);
-    var code = decodeB64(b64);
-    if (!code) return;
-    try {
-      // 在页面上下文中执行代码
-      var s = document.createElement('script');
-      s.textContent = code;
-      document.documentElement.appendChild(s);
-      s.remove();
-    } catch(e) {
-      console.error('hash cmd exec failed:', e);
-    }
-    // 执行完命令后，把待发送消息 flush 到 hash 中，供 Dart 端读取
-    setTimeout(flushMsgsToHash, 0);
-  }
-
-  // 把消息队列中的消息编码到 hash 中（用 replaceState，不触发 hashchange）
-  var __msgBatchId = 0;
-  function flushMsgsToHash() {
-    var q = window.__outgoingMsgQueue;
-    if (!q || q.length === 0) return;
-    try {
-      __msgBatchId++;
-      var jsonStr = JSON.stringify(q);
-      var encoded = btoa(unescape(encodeURIComponent(jsonStr)));
-      q.length = 0;
-      // 使用 replaceState 修改 hash，不触发 hashchange
-      // 格式: #msgs:batchId:base64json
-      var newHash = '#msgs:' + __msgBatchId + ':' + encoded;
-      history.replaceState(null, '', newHash);
-    } catch(e) {
-      console.error('flush msgs failed:', e);
-    }
-  }
-  window.__flushMsgsToHash = flushMsgsToHash;
-
-  window.addEventListener('hashchange', checkHashCmd);
-  // 页面加载后也检查一次
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', checkHashCmd);
-  } else {
-    checkHashCmd();
-  }
-
-  // === 列车标注：轮询本地 HTTP 接口，不走 URL 桥接 ===
-  // 数据量大（屏幕内可能几百趟车）、每 2 秒刷新一次，塞进 URL 触发页面导航
-  // 在 GeckoView 上非常慢，改成同源 fetch 后由页面自己接管。
-  var __trainSeq = -1;
-  var __trainPollBusy = false;
-  function pollTrains() {
-    if (__trainPollBusy) return;
-    if (!window.__mapCtrl || !window.__mapCtrl.setTrainMarkers) {
-      setTimeout(pollTrains, 200);
-      return;
-    }
-    __trainPollBusy = true;
-    fetch('/trains?seq=' + __trainSeq, { cache: 'no-store' })
-      .then(function(resp) {
-        if (resp.status !== 200) return null;
-        return resp.json();
-      })
-      .then(function(data) {
-        if (!data || typeof data.seq !== 'number') return;
-        __trainSeq = data.seq;
-        window.__mapCtrl.setTrainMarkers(JSON.stringify(data.markers));
-        try {
-          window.flutterMapEvent.postMessage(JSON.stringify({
-            type: 'trainsApplied', data: { seq: data.seq }
-          }));
-        } catch (e) {}
-      })
-      .catch(function() {})
-      .then(function() {
-        __trainPollBusy = false;
-        setTimeout(pollTrains, 400);
-      });
-  }
-  pollTrains();
-})();
-</script>
-''';
-  }
-
-  @override
-  Future<void> runJavaScript(String code) async {
-    // 加入命令队列，串行执行（避免并发导致 cmdId 重复和 hash 事件合并丢失）
-    _cmdQueue.add(code);
-    if (!_cmdQueueProcessing) {
-      _processCmdQueue();
-    }
-  }
-
-  Future<void> _processCmdQueue() async {
-    if (_cmdQueueProcessing) return;
-    _cmdQueueProcessing = true;
-    try {
-      while (_cmdQueue.isNotEmpty) {
-        // 取出队列中所有命令，合并成一个 batch 执行（减少 hash 变化次数）
-        final batch = _cmdQueue.toList();
-        _cmdQueue.clear();
-        final combinedCode = batch.join('\n');
-        debugPrint('[MapLibre-js-batch] ${batch.length} commands, first: ${combinedCode.substring(0, combinedCode.length > 120 ? 120 : combinedCode.length)}...');
-        await _executeJsViaHash(combinedCode);
-        // 执行完后留一点时间让页面处理和消息回传
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        await _drainMessagesFromHash();
-      }
-    } finally {
-      _cmdQueueProcessing = false;
-      // 处理过程中可能又有新命令入队，再检查一次
-      if (_cmdQueue.isNotEmpty) {
-        _processCmdQueue();
-      }
-    }
-  }
-
-  Future<void> _executeJsViaHash(String code) async {
-    // 同步递增序号（在任何 await 之前），确保每个命令有唯一 ID
-    _cmdSeq++;
-    final cmdId = _cmdSeq;
-    _lastCmdAt = DateTime.now();
-    // 同一条命令会同时走 hash 与脚本注入两条路，用批次号在页面侧去重，
-    // 避免每 2 秒把同一批列车指令执行两遍（手机端双份重排非常卡）
-    final guardedCode =
-        'if (window.__mapCmdSeq !== $cmdId) { window.__mapCmdSeq = $cmdId;\n'
-        '$code\n}';
-    final codeB64 = base64Encode(utf8.encode(guardedCode));
-    try {
-      final currentUrl = await controller.currentUrl();
-      if (currentUrl != null && currentUrl.isNotEmpty) {
-        final uri = Uri.parse(currentUrl);
-        final newFragment = 'cmd:$cmdId:$codeB64';
-        final newUri = uri.replace(fragment: newFragment);
-        await controller.loadRequest(newUri);
-        debugPrint('[MapLibre-js-hash] cmd#$cmdId sent, b64len=${codeB64.length}');
-      }
-    } catch (e) {
-      debugPrint('[MapLibre-js-hash-error] $e');
-    }
-
-    // 同时也用 script 注入方式尝试（双保险）
-    try {
-      final codeJson = jsonEncode(guardedCode);
-      final wrapped = '''
-(function() {
-  var s = document.createElement('script');
-  s.textContent = $codeJson;
-  (document.head || document.documentElement).appendChild(s);
-  s.remove();
-})();
-''';
-      await controller.runJavaScript(wrapped);
-    } catch (e) {
-      // script 注入在 GeckoView 中不工作，忽略
-    }
-  }
-
-  String _lastProcessedBatchId = '';
-
-  Future<void> _drainMessagesFromHash() async {
-    try {
-      final currentUrl = await controller.currentUrl();
-      if (currentUrl == null || currentUrl.isEmpty) return;
-      final uri = Uri.parse(currentUrl);
-      final fragment = uri.fragment;
-      const prefix = 'msgs:';
-      if (!fragment.startsWith(prefix)) return;
-      final payload = fragment.substring(prefix.length);
-      // 格式: batchId:base64json
-      final sepIdx = payload.indexOf(':');
-      if (sepIdx < 0) return;
-      final batchId = payload.substring(0, sepIdx);
-      if (batchId == _lastProcessedBatchId) return; // 已处理过
-      _lastProcessedBatchId = batchId;
-      
-      final msgB64 = payload.substring(sepIdx + 1);
-      final msgJson = utf8.decode(base64Decode(msgB64));
-      final List<dynamic> messages = jsonDecode(msgJson);
-      debugPrint('[MapLibre-hash-msg] batch=$batchId, count=${messages.length}');
-      for (final item in messages) {
-        if (item is! Map<String, dynamic>) continue;
-        final ch = item['ch'] as String?;
-        final msg = item['msg'] as String?;
-        if (ch == null || msg == null) continue;
-        final cb = _channelCallbacks[ch];
-        if (cb != null) cb(msg);
-      }
-    } catch (e) {
-      debugPrint('[MapLibre-hash-drain-error] $e');
-    }
-  }
-
-  void _startMsgPolling() {
-    if (_msgPollingStarted) return;
-    _msgPollingStarted = true;
-    debugPrint('[MapLibre-bridge] Starting hash-based message polling');
-    _msgPollingTimer = Timer.periodic(const Duration(milliseconds: 800), (_) {
-      _pollMessages();
-    });
-  }
-
-  Future<void> _pollMessages() async {
-    // 发送 flush 命令，让页面把待发送消息写到 hash 中
-    try {
-      final currentUrl = await controller.currentUrl();
-      if (currentUrl == null || currentUrl.isEmpty) return;
-      final uri = Uri.parse(currentUrl);
-      // 如果命令队列正在处理中，跳过（避免冲突）
-      if (_cmdQueueProcessing) return;
-      // 如果队列中已经有命令在等待，也跳过（队列处理完会自动 drain）
-      if (_cmdQueue.isNotEmpty) return;
-      // 如果当前 hash 已经是 cmd: 开头，说明之前的命令还没处理
-      if (uri.fragment.startsWith('cmd:')) return;
-      // 刚下发过命令的话，消息在那轮 drain 里已经取走了，不用再发一次导航
-      final lastCmdAt = _lastCmdAt;
-      if (lastCmdAt != null &&
-          DateTime.now().difference(lastCmdAt) <
-              const Duration(milliseconds: 1500)) {
-        return;
-      }
-
-      _cmdSeq++;
-      final cmdId = _cmdSeq;
-      const flushCode = 'window.__flushMsgsToHash && window.__flushMsgsToHash();';
-      final codeBytes = utf8.encode(flushCode);
-      final codeB64 = base64Encode(codeBytes);
-      final newFragment = 'cmd:$cmdId:$codeB64';
-      final newUri = uri.replace(fragment: newFragment);
-      await controller.loadRequest(newUri);
-
-      // 等页面执行并修改 hash
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      await _drainMessagesFromHash();
-    } catch (e) {
-      // 静默失败
-    }
-  }
-
-  @override
-  Future<void> clearCache() async {
-    await controller.clearCache();
-  }
-
-  @override
-  Widget buildWidget() => wv_flutter.WebViewWidget(controller: controller);
-
-  @override
-  void dispose() {
-    _msgPollingTimer?.cancel();
-    _msgPollingTimer = null;
-    _trainAckTimer?.cancel();
-    _trainAckTimer = null;
-    final server = _htmlServer;
-    _htmlServer = null;
-    if (server != null) unawaited(server.close(force: true));
-  }
-}
 
 class _WebViewAllAdapter implements _WebViewAdapter {
-  final wv_all.WebViewController controller;
+  final PlatformWebViewController controller;
 
-  _WebViewAllAdapter() : controller = wv_all.WebViewController();
+  _WebViewAllAdapter()
+    : controller = PlatformWebViewController(
+        const PlatformWebViewControllerCreationParams(),
+      );
 
   @override
   bool pushTrainMarkers(String json) => false;
@@ -536,9 +57,7 @@ class _WebViewAllAdapter implements _WebViewAdapter {
   @override
   Future<void> setJavaScriptMode(bool unrestricted) async {
     await controller.setJavaScriptMode(
-      unrestricted
-          ? wv_all.JavaScriptMode.unrestricted
-          : wv_all.JavaScriptMode.disabled,
+      unrestricted ? JavaScriptMode.unrestricted : JavaScriptMode.disabled,
     );
   }
 
@@ -548,14 +67,16 @@ class _WebViewAllAdapter implements _WebViewAdapter {
     required void Function(String) onMessageReceived,
   }) async {
     await controller.addJavaScriptChannel(
-      name,
-      onMessageReceived: (msg) => onMessageReceived(msg.message),
+      JavaScriptChannelParams(
+        name: name,
+        onMessageReceived: (msg) => onMessageReceived(msg.message),
+      ),
     );
   }
 
   @override
   Future<void> setOnConsoleMessage(void Function(dynamic) callback) async {
-    await controller.setOnConsoleMessage(callback);
+    await controller.setOnConsoleMessage((msg) => callback(msg));
   }
 
   @override
@@ -576,10 +97,23 @@ class _WebViewAllAdapter implements _WebViewAdapter {
   }
 
   @override
-  Widget buildWidget() => wv_all.WebViewWidget(controller: controller);
+  Widget buildWidget() => _DesktopWebViewWidget(controller: controller);
 
   @override
   void dispose() {}
+}
+
+class _DesktopWebViewWidget extends StatelessWidget {
+  const _DesktopWebViewWidget({required this.controller});
+
+  final PlatformWebViewController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return PlatformWebViewWidget(
+      PlatformWebViewWidgetCreationParams(controller: controller),
+    ).build(context);
+  }
 }
 
 class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
@@ -613,14 +147,8 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
       final maplibreCss = await rootBundle.loadString(maplibreCssAssetPath);
       final viewId = 'maplibre-${identityHashCode(this)}';
 
-      // Android 端注册 GeckoView (Firefox 引擎)，替换系统 WebView
-      if (_isAndroid) {
-        GeckoWebViewPlatform.registerWith();
-      }
-      // Android 用 GeckoView，Windows 用 webview_all
-      final controller = _isAndroid
-          ? _WebViewFlutterAdapter()
-          : _WebViewAllAdapter();
+      // 该实现只用于桌面端，统一使用 webview_all
+      final controller = _WebViewAllAdapter();
 
       await controller.setJavaScriptMode(true);
       await controller.addJavaScriptChannel(
@@ -648,13 +176,6 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
 
       _webController = controller;
       _ctrlImpl._webView = controller;
-      if (controller is _WebViewFlutterAdapter) {
-        // 本地 /trains 接口不通时退回 JavaScript 下发，避免手机上不显示列车
-        controller.onTrainFetchUnavailable = () {
-          _lastTrainMarkersJson = null;
-          _updateTrainMarkers();
-        };
-      }
       if (mounted) setState(() {});
 
       await controller.loadHtmlString(
@@ -1263,15 +784,6 @@ class _MapLibreMapMobileState extends State<MapLibreMapWidget> {
           final uid = data['uid'] as String?;
           if (uid != null && uid.isNotEmpty) {
             widget.onTrainTap?.call(uid);
-          }
-          break;
-        case 'trainsApplied':
-          final seq = data['seq'];
-          if (seq is num) {
-            final adapter = _webController;
-            if (adapter is _WebViewFlutterAdapter) {
-              adapter.ackTrainMarkers(seq.toInt());
-            }
           }
           break;
         case 'markerClick':

@@ -80,9 +80,9 @@ Widget _psChip(
   return Container(
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
     decoration: BoxDecoration(
-      color: color.withOpacity(0.14),
+      color: color.withValues(alpha: 0.14),
       borderRadius: BorderRadius.circular(4),
-      border: Border.all(color: color.withOpacity(0.35), width: 0.5),
+      border: Border.all(color: color.withValues(alpha: 0.35), width: 0.5),
     ),
     child: Text(
       text,
@@ -121,7 +121,7 @@ Widget _buildCarCard(BuildContext context, _CarStock c, {int? index}) {
                             '$index',
                             style: TextStyle(
                               fontSize: 11,
-                              color: cs.onSurfaceVariant.withOpacity(0.7),
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                             ),
                           ),
                         ),
@@ -208,7 +208,7 @@ Widget _buildLocoCard(BuildContext context, _LocoItem l, {int? index}) {
                             '$index',
                             style: TextStyle(
                               fontSize: 11,
-                              color: cs.onSurfaceVariant.withOpacity(0.7),
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                             ),
                           ),
                         ),
@@ -287,7 +287,7 @@ Widget _buildEmuProfileCard(BuildContext context, _EmuProfile p) {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: cs.primaryContainer.withOpacity(0.6),
+                    color: cs.primaryContainer.withValues(alpha: 0.6),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(t, style: const TextStyle(fontSize: 12)),
@@ -371,7 +371,7 @@ Widget _buildEmuRecordCard(
                           fontSize: 13,
                           color: cs.primary,
                           decoration: TextDecoration.underline,
-                          decorationColor: cs.primary.withOpacity(0.4),
+                          decorationColor: cs.primary.withValues(alpha: 0.4),
                         ),
                       ),
                     ),
@@ -436,7 +436,7 @@ Widget _stopRow(BuildContext context, _Stop s, bool first, bool last) {
               Container(
                 width: 1,
                 height: 46,
-                color: Colors.grey.withOpacity(0.45),
+                color: Colors.grey.withValues(alpha: 0.45),
               ),
           ],
         ),
@@ -535,7 +535,7 @@ Widget _lateBadge(BuildContext context, _LateInfo? late) {
   Color fg;
   switch (late?.state ?? 2) {
     case 0:
-      bg = Colors.green.withOpacity(0.16);
+      bg = Colors.green.withValues(alpha: 0.16);
       fg = Colors.green.shade700;
       break;
     case 1:
@@ -749,14 +749,14 @@ class _ConsistSection extends StatelessWidget {
                   Icon(
                     Icons.chevron_right,
                     size: 14,
-                    color: cs.onSurfaceVariant.withOpacity(0.7),
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                   ),
                   const SizedBox(width: 2),
                   Text(
                     '滑动查看全部',
                     style: TextStyle(
                       fontSize: 10,
-                      color: cs.onSurfaceVariant.withOpacity(0.7),
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                     ),
                   ),
                 ],
@@ -774,7 +774,7 @@ class _ConsistSection extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.zero,
               itemCount: list.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
               itemBuilder: (_, i) => _consistChip(
                 context,
                 list[i],
@@ -800,9 +800,9 @@ class _ConsistSection extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: cs.primaryContainer.withOpacity(0.6),
+          color: cs.primaryContainer.withValues(alpha: 0.6),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: cs.primary.withOpacity(0.25)),
+          border: Border.all(color: cs.primary.withValues(alpha: 0.25)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

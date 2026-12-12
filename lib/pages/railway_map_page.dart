@@ -69,6 +69,17 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   double _zoom = 12;
   String? _trainDate;
   List<TrainPosition> _trains = const [];
+
+  /// 平滑移动：每次轮询拿到「当前位置 + 未来帧」后拼成一条时间轴，
+  /// 由独立小定时器按真实时间在时间轴上取点，保证两次轮询之间连续移动。
+  List<TrainPosition> _displayTrains = const [];
+  final Map<String, _TrainTrack> _trainTracks = {};
+
+  /// 新数据与当前显示位置的偏差，短时间内衰减到 0，避免跳动
+  final Map<String, _TrainCorrection> _trainCorrections = {};
+  static const double _trainCorrectionThreshold = 0.00003; // 约 3 米
+  Timer? _trainSmoothTimer;
+  static const Duration _trainSmoothTick = Duration(milliseconds: 100);
   List<MapTrainMarker>? _trainMarkerCache;
   int _trainMarkerBucket = -1;
   List<TrainPosition>? _trainMarkerTrains;
@@ -132,6 +143,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _lifecycleListener?.dispose();
     _trainRefreshTimer?.cancel();
     _trainDebounce?.cancel();
+    _trainSmoothTimer?.cancel();
     // _searchController.dispose();
     super.dispose();
   }
@@ -140,6 +152,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _trainRefreshTimer?.cancel();
     _trainRefreshTimer = null;
     _trainDebounce?.cancel();
+    _stopTrainSmoothTimer();
   }
 
   void _resumeTrainRefreshTimer() {
@@ -148,7 +161,83 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _trainRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       _refreshTrains();
     });
+    _startTrainSmoothTimer();
     _refreshTrains();
+  }
+
+  void _startTrainSmoothTimer() {
+    _trainSmoothTimer?.cancel();
+    _trainSmoothTimer = Timer.periodic(_trainSmoothTick, (_) {
+      _tickTrainSmooth();
+    });
+  }
+
+  void _stopTrainSmoothTimer() {
+    _trainSmoothTimer?.cancel();
+    _trainSmoothTimer = null;
+  }
+
+  /// 按时间轴取当前应显示的位置，刷新显示列表。
+  /// 位置没有变化（停站/已到达预测末端）时不再触发 setState。
+  void _tickTrainSmooth() {
+    if (!mounted || !_showTrains || _trains.isEmpty) return;
+    final now = DateTime.now();
+    final list = <TrainPosition>[];
+    var changed = false;
+    for (var i = 0; i < _trains.length; i++) {
+      final train = _trains[i];
+      final track = _trainTracks[train.uid];
+      final point = track?.positionAt(now) ?? LatLng(train.lat, train.lon);
+      var lat = point.latitude;
+      var lon = point.longitude;
+      final correction = _trainCorrections[train.uid];
+      if (correction != null) {
+        final remain = correction.remainingFactor(now);
+        if (remain > 0) {
+          lat += correction.dLat * remain;
+          lon += correction.dLon * remain;
+        }
+      }
+      final prev = i < _displayTrains.length ? _displayTrains[i] : null;
+      if (prev != null && track != null) {
+        // 只允许沿运动方向前进：新数据/预测误差导致的“后退”一律保持原位，
+        // 等时间轴追上后自然继续，避免标注前后乱动。
+        final ahead = track.positionAt(now.add(const Duration(milliseconds: 300)));
+        final vLat = ahead.latitude - lat;
+        final vLon = ahead.longitude - lon;
+        final dLat = lat - prev.lat;
+        final dLon = lon - prev.lon;
+        if (vLat * dLat + vLon * dLon < 0 &&
+            dLat.abs() + dLon.abs() > 1e-7) {
+          lat = prev.lat;
+          lon = prev.lon;
+        }
+      }
+      if (prev == null || prev.lat != lat || prev.lon != lon) {
+        changed = true;
+      }
+      list.add(train.withPoint(lat, lon));
+    }
+    if (!changed) return;
+    setState(() => _displayTrains = list);
+  }
+
+  /// 把「当前位置 + 未来帧」拼成一条以发起请求时刻为原点的时间轴。
+  _TrainTrack _buildTrainTrack(TrainPosition train, DateTime anchorAt) {
+    final points = <_TrackPoint>[
+      _TrackPoint(0, LatLng(train.lat, train.lon)),
+    ];
+    for (final frame in train.frames) {
+      if (!frame.dtS.isFinite || frame.dtS <= 0) continue;
+      if (!frame.lat.isFinite || !frame.lon.isFinite) continue;
+      // 预测帧与当前位置相距过远时视为异常数据，跳过后面的帧
+      if ((frame.lat - train.lat).abs() > 0.2 ||
+          (frame.lon - train.lon).abs() > 0.2) {
+        break;
+      }
+      points.add(_TrackPoint(frame.dtS, LatLng(frame.lat, frame.lon)));
+    }
+    return _TrainTrack(anchorAt: anchorAt, points: points);
   }
 
   void _onCameraServiceChanged() {
@@ -527,9 +616,12 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _stopTrainRefreshTimer();
 
     if (!value) {
+      _trainTracks.clear();
+      _trainCorrections.clear();
       setState(() {
         _showTrains = false;
         _trains = const [];
+        _displayTrains = const [];
         _trainStatus = null;
         _setTrainMessage(null);
         _selectedTrainUid = null;
@@ -552,6 +644,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _trainRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       _refreshTrains();
     });
+    _startTrainSmoothTimer();
   }
 
   Future<void> _refreshTrains() async {
@@ -563,8 +656,11 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
           (_trains.isNotEmpty ||
               _trainMessage != hint ||
               _trainMessageIsError)) {
+        _trainTracks.clear();
+        _trainCorrections.clear();
         setState(() {
           _trains = const [];
+          _displayTrains = const [];
           _setTrainMessage(hint, isError: false);
         });
       }
@@ -582,8 +678,15 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
         throw const TrainPositionException('暂无列车位置数据');
       }
 
-      final now = DateTime.now();
-      final t = now.hour * 60 + now.minute + now.second / 60.0;
+      // 以「发起请求的时刻」作为预测时间轴原点：接口返回的是该时刻的
+      // 位置，响应慢时这段延迟会由未来帧自然补上，不会把标注拉回过去。
+      final requestedAt = DateTime.now();
+      // 精确到毫秒：t 是定位时间轴的原点，秒级截断会让服务端取样时间
+      // 与本地时间轴错开最多 1 秒，表现为标注周期性前后抖动。
+      final t = requestedAt.hour * 60 +
+          requestedAt.minute +
+          requestedAt.second / 60.0 +
+          requestedAt.millisecond / 60000.0;
 
       // 接口 bbox、地图坐标空间与铁路矢量瓦片均为 WGS84，直接使用可视范围并稍作外扩
       const margin = 0.02;
@@ -603,8 +706,63 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       );
 
       if (!mounted || !_showTrains) return;
+
+      // 时间轴原点取发起请求的时刻，响应延迟由未来帧补上；
+      // 若新时间轴算出的当前位置与屏幕上的位置有明显差异（预测误差、
+      // 请求变慢等），用一段短偏移量平滑收敛，避免忽前忽后的跳动。
+      final receivedAt = DateTime.now();
+      final previous = <String, LatLng>{
+        for (final train in _displayTrains)
+          train.uid: LatLng(train.lat, train.lon),
+      };
+      final tracks = <String, _TrainTrack>{};
+      final corrections = <String, _TrainCorrection>{};
+      final display = <TrainPosition>[];
+      for (final train in frame.trains) {
+        final track = _buildTrainTrack(train, requestedAt);
+        tracks[train.uid] = track;
+        final point = track.positionAt(receivedAt);
+        var lat = point.latitude;
+        var lon = point.longitude;
+        final prevPoint = previous[train.uid];
+        if (prevPoint != null) {
+          final dLat = prevPoint.latitude - lat;
+          final dLon = prevPoint.longitude - lon;
+          const probe = Duration(milliseconds: 300);
+          final ahead = track.positionAt(receivedAt.add(probe));
+          final behind = track.positionAt(receivedAt.subtract(probe));
+          final vLat = ahead.latitude - behind.latitude;
+          final vLon = ahead.longitude - behind.longitude;
+          if (vLat * dLat + vLon * dLon > 0) {
+            // 当前显示位置比新数据更靠前：保持原位等时间轴追上，
+            // 绝不为了“对齐”而让标注往回走。
+            lat = prevPoint.latitude;
+            lon = prevPoint.longitude;
+          } else if (dLat.abs() > _trainCorrectionThreshold ||
+              dLon.abs() > _trainCorrectionThreshold) {
+            // 新数据在前方：用短偏移平滑追上，避免瞬间前跳
+            final correction = _TrainCorrection(
+              dLat: dLat,
+              dLon: dLon,
+              startAt: receivedAt,
+            );
+            corrections[train.uid] = correction;
+            lat += correction.dLat;
+            lon += correction.dLon;
+          }
+        }
+        display.add(train.withPoint(lat, lon));
+      }
+      _trainTracks
+        ..clear()
+        ..addAll(tracks);
+      _trainCorrections
+        ..clear()
+        ..addAll(corrections);
+
       setState(() {
         _trains = frame.trains;
+        _displayTrains = display;
         _trainStatus = null;
         // 错误保留几秒再让位给车数，避免一闪而过看不清
         final errorAt = _trainMessageAt;
@@ -657,27 +815,29 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     final cached = _trainMarkerCache;
     if (cached != null &&
         bucket == _trainMarkerBucket &&
-        identical(_trains, _trainMarkerTrains) &&
+        identical(_displayTrains, _trainMarkerTrains) &&
         _selectedTrainUid == _trainMarkerSelected) {
       return cached;
     }
     final markers = _buildTrainMarkers();
     _trainMarkerBucket = bucket;
-    _trainMarkerTrains = _trains;
+    _trainMarkerTrains = _displayTrains;
     _trainMarkerSelected = _selectedTrainUid;
     _trainMarkerCache = markers;
     return markers;
   }
 
   List<MapTrainMarker> _buildTrainMarkers() {
-    if (!_showTrains || _zoom <= 7 || _trains.isEmpty) return const [];
+    if (!_showTrains || _zoom <= 7 || _displayTrains.isEmpty) {
+      return const [];
+    }
 
     final detailed = _zoom > 11;
 
     // 只有排在最前面、真正会画气泡的那几十趟车需要带文字，其余车只画圆点。
     // 手机端 JS 指令是走 URL 桥接下发的，JSON 越小越不容易卡。
     final maxLabels = detailed ? 40 : 24;
-    final ordered = List<TrainPosition>.from(_trains)
+    final ordered = List<TrainPosition>.from(_displayTrains)
       ..sort((a, b) {
         final ha = a.uid == _selectedTrainUid ? 0 : 1;
         final hb = b.uid == _selectedTrainUid ? 0 : 1;
@@ -690,7 +850,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     };
 
     final markers = <MapTrainMarker>[];
-    for (final train in _trains) {
+    for (final train in _displayTrains) {
       final lines = <String>[];
       if (labelledUids.contains(train.uid)) {
         lines.add(train.code);
@@ -1032,5 +1192,70 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     final gcj02 = wgs84ToGcj02(position.latitude, position.longitude);
 
     _mapController.move(gcj02, currentZoom < 16 ? 16 : currentZoom);
+  }
+}
+
+/// 时间轴上的一个预测点：相对取样时刻 [seconds] 秒的位置。
+class _TrackPoint {
+  final double seconds;
+  final LatLng point;
+
+  const _TrackPoint(this.seconds, this.point);
+}
+
+/// 单趟列车的平滑时间轴：当前位置 + 接口未来帧，按真实时间连续取点。
+class _TrainTrack {
+  final DateTime anchorAt;
+
+  /// 按 [seconds] 升序，首项为 0 秒（取样时刻的当前位置）。
+  final List<_TrackPoint> points;
+
+  const _TrainTrack({required this.anchorAt, required this.points});
+
+  LatLng positionAt(DateTime now) {
+    if (points.isEmpty) return const LatLng(0, 0);
+    if (points.length == 1) return points.first.point;
+
+    final elapsed = now.difference(anchorAt).inMilliseconds / 1000.0;
+    if (elapsed <= 0) return points.first.point;
+
+    for (var i = 1; i < points.length; i++) {
+      final prev = points[i - 1];
+      final next = points[i];
+      if (elapsed > next.seconds) continue;
+      final span = next.seconds - prev.seconds;
+      final t = span <= 0 ? 1.0 : ((elapsed - prev.seconds) / span).clamp(0.0, 1.0);
+      return LatLng(
+        prev.point.latitude + (next.point.latitude - prev.point.latitude) * t,
+        prev.point.longitude +
+            (next.point.longitude - prev.point.longitude) * t,
+      );
+    }
+    // 超出预测帧范围时停在最后一帧，等下一次轮询接上
+    return points.last.point;
+  }
+}
+
+/// 新数据与当前显示位置的偏差：在 [duration] 内线性衰减到 0，
+/// 用于请求延迟/预测误差造成的修正，避免标注瞬间前后跳。
+class _TrainCorrection {
+  final double dLat;
+  final double dLon;
+  final DateTime startAt;
+  static const Duration duration = Duration(milliseconds: 700);
+
+  const _TrainCorrection({
+    required this.dLat,
+    required this.dLon,
+    required this.startAt,
+  });
+
+  double remainingFactor(DateTime now) {
+    final total = duration.inMilliseconds;
+    if (total <= 0) return 0;
+    final elapsed = now.difference(startAt).inMilliseconds;
+    if (elapsed <= 0) return 1;
+    if (elapsed >= total) return 0;
+    return 1 - elapsed / total;
   }
 }

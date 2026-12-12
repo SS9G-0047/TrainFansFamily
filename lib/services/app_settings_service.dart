@@ -12,17 +12,22 @@ class AppSettingsService extends ChangeNotifier {
   static const String _homeWarningKey = 'home_warning_enabled';
   static const String _voiceBroadcastKey = 'voice_broadcast_enabled';
   static const String _followSystemThemeKey = 'follow_system_theme';
+  static const String _timetableOnlineKey = 'timetable_online_query';
 
   bool _floatingOverlayEnabled = false;
   bool _homeWarningEnabled = false;
   bool _voiceBroadcastEnabled = false;
   bool _followSystemTheme = true;
+  bool _timetableOnlineQuery = false;
   bool _loaded = false;
 
   bool get floatingOverlayEnabled => _floatingOverlayEnabled;
   bool get homeWarningEnabled => _homeWarningEnabled;
   bool get voiceBroadcastEnabled => _voiceBroadcastEnabled;
   bool get followSystemTheme => _followSystemTheme;
+
+  /// 时刻表查询是否走在线数据源（默认关闭，只用本地加密时刻表）
+  bool get timetableOnlineQuery => _timetableOnlineQuery;
   bool get loaded => _loaded;
 
   Future<void> load() async {
@@ -31,6 +36,7 @@ class AppSettingsService extends ChangeNotifier {
     _homeWarningEnabled = sp.getBool(_homeWarningKey) ?? false;
     _voiceBroadcastEnabled = sp.getBool(_voiceBroadcastKey) ?? false;
     _followSystemTheme = sp.getBool(_followSystemThemeKey) ?? true;
+    _timetableOnlineQuery = sp.getBool(_timetableOnlineKey) ?? false;
     _loaded = true;
     notifyListeners();
   }
@@ -65,5 +71,13 @@ class AppSettingsService extends ChangeNotifier {
     notifyListeners();
     final sp = await SharedPreferences.getInstance();
     await sp.setBool(_followSystemThemeKey, value);
+  }
+
+  Future<void> setTimetableOnlineQuery(bool value) async {
+    if (_timetableOnlineQuery == value) return;
+    _timetableOnlineQuery = value;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_timetableOnlineKey, value);
   }
 }

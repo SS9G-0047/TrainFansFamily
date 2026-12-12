@@ -58,3 +58,7 @@ lib/config/app_endpoints.dart
 # 铁路纪念（纪念票 / 水牌，个人本地功能，不入库）
 lib/memorial/
 lib/assets/memorial/
+
+# 加密时刻表解密实现（设备密钥 / license / .tffp 解码，仅本地保留，不入库）
+lib/services/timetable/
+lib/pages/timetable_page.dart

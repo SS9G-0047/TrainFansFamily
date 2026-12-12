@@ -230,23 +230,10 @@ class _AppLogo extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
 
     Widget child;
-    if (AppMeta.logoAsset != null) {
-      child = ClipRRect(
-        borderRadius: BorderRadius.circular(20),
-        child: Image.asset(AppMeta.logoAsset!, width: 72, height: 72),
-      );
-    } else {
-      child = Container(
-        width: 72,
-        height: 72,
-        decoration: BoxDecoration(
-          color: cs.primary,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Icon(Icons.directions_railway_rounded,
-            color: cs.onPrimary, size: 36),
-      );
-    }
+    child = ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: Image.asset(AppMeta.logoAsset, width: 72, height: 72),
+    );
 
     return DecoratedBox(
       decoration: BoxDecoration(

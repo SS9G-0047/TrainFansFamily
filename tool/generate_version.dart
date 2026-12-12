@@ -4,6 +4,7 @@
 ///   dart run tool/generate_version.dart
 ///
 /// 建议在打包前执行一次，确保 version.json 和 pubspec 里的版本一致。
+library;
 import 'dart:convert';
 import 'dart:io';
 

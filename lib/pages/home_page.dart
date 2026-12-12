@@ -2,7 +2,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:train_fans_family/pages/train_search_page.dart';
-import '../memorial/railway_memorial_page.dart';
 import '../models/function_item.dart';
 import '../services/announcement_service.dart';
 import '../services/app_settings_service.dart';
@@ -21,6 +20,7 @@ import 'connect_page.dart';
 import 'history_page.dart';
 import 'railway_map_page.dart';
 import 'setting_page.dart';
+import 'timetable_page.dart';
 import 'trip_page.dart';
 
 class MyHomePage extends StatefulWidget {
@@ -87,6 +87,12 @@ class _MyHomePageState extends State<MyHomePage> {
         name: "列车数据查询",
         themeColor: const Color.fromARGB(255, 109, 22, 6),
         targetPage: const TrainSearchPage(),
+      ),
+      AppFunctionItem(
+        icon: Icons.schedule,
+        name: "离线时刻表",
+        themeColor: Colors.indigo,
+        targetPage: const TimetablePage(),
       ),
       // AppFunctionItem(
       //   icon: Icons.confirmation_number_outlined,
@@ -274,7 +280,7 @@ class _MyHomePageState extends State<MyHomePage> {
               Expanded(
                 child: ListView.separated(
                   itemCount: visibleFunctionList.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final item = visibleFunctionList[index];
                     return A11yInkWell(

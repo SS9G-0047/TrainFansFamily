@@ -9,6 +9,7 @@
 
 会同步更新：
     pubspec.yaml                      version: <name>+<build>
+    pubspec.yaml                      msix_config.msix_version: <主>.<次>.<build>.0
     lib/assets/version.json           versionName / buildNumber / generatedAt
     lib/services/update_service.dart  _fallbackVersionName / _fallbackBuildNumber
 """
@@ -27,9 +28,28 @@ VERSION_JSON = ROOT / "lib" / "assets" / "version.json"
 UPDATE_SERVICE = ROOT / "lib" / "services" / "update_service.dart"
 
 VERSION_LINE_RE = re.compile(r"^(version:\s*)(\S+)\s*$", re.MULTILINE)
+MSIX_VERSION_RE = re.compile(r"^(\s*msix_version:\s*)\S+\s*$", re.MULTILINE)
 DART_NAME_RE = re.compile(r"(_fallbackVersionName\s*=\s*)'[^']*'")
 DART_BUILD_RE = re.compile(r"(_fallbackBuildNumber\s*=\s*)\d+")
 NAME_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.\-]*$")
+
+
+def build_msix_version(name: str, build: int) -> str | None:
+    """把版本名 + 构建号映射成 MSIX 四段版本，如 1.0.0 + 5 -> 1.0.5.0。
+
+    Microsoft Store 要求第四段固定为 0，因此构建号放进第三段。
+    """
+    parts: list[int] = []
+    for part in name.split("."):
+        match = re.match(r"^(\d+)", part)
+        if not match:
+            return None
+        parts.append(int(match.group(1)))
+    while len(parts) < 3:
+        parts.append(0)
+    if parts[0] <= 0 or build <= 0 or build > 65535:
+        return None
+    return f"{parts[0]}.{parts[1]}.{build}.0"
 
 
 def read_current() -> tuple[str, int]:
@@ -90,6 +110,9 @@ def main(argv: list[str]) -> int:
 
     print(f"旧版本: {old_name}+{old_build}")
     print(f"新版本: {name}+{build}")
+    msix_version = build_msix_version(name, build)
+    if msix_version:
+        print(f"MSIX  : {msix_version}")
     print()
 
     # 1. pubspec.yaml
@@ -99,8 +122,17 @@ def main(argv: list[str]) -> int:
             lambda m: f"{m.group(1)}{name}+{build}", text, count=1
         )
         if count:
+            msix_count = 0
+            if msix_version:
+                new_text, msix_count = MSIX_VERSION_RE.subn(
+                    lambda m: f"{m.group(1)}{msix_version}", new_text, count=1
+                )
             PUBSPEC.write_text(new_text, encoding="utf-8")
             print(f"✓ pubspec.yaml                      version: {name}+{build}")
+            if msix_count:
+                print(f"✓ pubspec.yaml                      msix_version: {msix_version}")
+            else:
+                print("- pubspec.yaml 里没有 msix_config.msix_version，跳过")
         else:
             print("✗ pubspec.yaml 里没找到 version 字段")
             return 1

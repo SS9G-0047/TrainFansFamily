@@ -27,11 +27,17 @@ class BleWarningService extends ChangeNotifier {
   static final BleWarningService instance = BleWarningService._();
 
   BluetoothDevice? _connectedDevice;
+  /// 需要保持连接的设备：断线后仍保留，用于自动重连
+  BluetoothDevice? _targetDevice;
   final List<BluetoothCharacteristic> _notifyCharacteristics = [];
   final List<StreamSubscription<List<int>>> _notifySubscriptions = [];
   StreamSubscription<BluetoothConnectionState>? _connectionSubscription;
   Timer? _heartbeatWatchdog;
   Timer? _testTimer;
+  Timer? _reconnectTimer;
+  int _reconnectAttempt = 0;
+  bool _reconnecting = false;
+  bool _manualDisconnect = false;
 
   BleWarningMessage? _latestMessage;
   DateTime? _lastHeartbeatAt;
@@ -55,6 +61,9 @@ class BleWarningService extends ChangeNotifier {
   bool get isConnected => _connectedDevice != null;
   bool get isReceiving => _notifyCharacteristics.isNotEmpty;
   bool get isTestMode => TEST;
+  /// 自动重连中（此时 [connectedDevice] 为空，但目标设备仍在重试）
+  bool get isReconnecting => _reconnecting;
+  BluetoothDevice? get targetDevice => _targetDevice;
 
   List<String> get warningTextList {
     final message = _latestMessage;
@@ -117,7 +126,14 @@ class BleWarningService extends ChangeNotifier {
     return false;
   }
 
-  Future<void> connectAndSubscribe(BluetoothDevice device) async {
+  /// 连接并订阅 Notify 特征。
+  ///
+  /// [autoRetry] 为 true 时（自动重连 / 打开页面自动连接），失败不抛出异常，
+  /// 而是按退避策略继续重试。
+  Future<void> connectAndSubscribe(
+    BluetoothDevice device, {
+    bool autoRetry = false,
+  }) async {
     if (TEST) {
       _startTestMode();
       _setStatus('BLE 测试模式运行中，不连接真实设备');
@@ -126,16 +142,27 @@ class BleWarningService extends ChangeNotifier {
 
     if (_isConnecting) return;
     _isConnecting = true;
-    _setStatus('正在连接蓝牙预警器...');
+    _manualDisconnect = false;
+    _targetDevice = device;
+    final wasReconnecting = _reconnecting;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _setStatus(
+      wasReconnecting ? '正在自动重连蓝牙预警器…' : '正在连接蓝牙预警器...',
+    );
+    notifyListeners();
 
     try {
-      await disconnect(showStatus: false);
+      await _teardown();
       await device.connect(
         timeout: const Duration(seconds: 8),
         autoConnect: false,
       );
       _connectedDevice = device;
       _listenConnectionState(device);
+      // 连接已建立：重连成功，重置退避计数
+      _reconnectAttempt = 0;
+      _reconnecting = false;
 
       final characteristics = await _findNotifyCharacteristics(device);
       if (characteristics.isEmpty) {
@@ -156,13 +183,24 @@ class BleWarningService extends ChangeNotifier {
       _startHeartbeatWatchdog();
 
       _setStatus('已连接，已订阅 ${characteristics.length} 个 Notify/Indicate 特征');
-      unawaited(WarningNotificationService.instance.showStatus('已连接，正在接收预警数据'));
+      unawaited(
+        WarningNotificationService.instance.showStatus(
+          wasReconnecting ? '已自动重连，正在接收预警数据' : '已连接，正在接收预警数据',
+        ),
+      );
       if (_settings.floatingOverlayEnabled) {
         unawaited(LockScreenOverlay.showOverlay('火车预警接收中', '已连接，等待预警数据...'));
       }
     } catch (e) {
-      await disconnect(showStatus: false);
-      _setStatus('连接或订阅失败：$e');
+      await _teardown();
+      if (autoRetry && !_manualDisconnect) {
+        _scheduleReconnect();
+      } else {
+        _reconnecting = false;
+        _setStatus('连接或订阅失败：$e');
+      }
+      notifyListeners();
+      if (autoRetry) return;
       rethrow;
     } finally {
       _isConnecting = false;
@@ -171,6 +209,27 @@ class BleWarningService extends ChangeNotifier {
   }
 
   Future<void> disconnect({bool showStatus = true}) async {
+    _manualDisconnect = true;
+    _reconnecting = false;
+    _reconnectAttempt = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _targetDevice = null;
+
+    await _teardown();
+
+    if (!TEST) {
+      _testTimer?.cancel();
+      _testTimer = null;
+    }
+
+    if (showStatus) _setStatus('已断开蓝牙连接');
+    unawaited(LockScreenOverlay.hideOverlay());
+    notifyListeners();
+  }
+
+  /// 清空当前连接、订阅与看门狗（不影响 [_targetDevice] 与重连状态）
+  Future<void> _teardown() async {
     await _clearNotifySubscriptions();
 
     await _connectionSubscription?.cancel();
@@ -180,10 +239,7 @@ class BleWarningService extends ChangeNotifier {
     _lastHeartbeatAt = null;
     _lastBusinessMessageAt = null;
     _listeningStartedAt = null;
-    if (!TEST) {
-      _testTimer?.cancel();
-      _testTimer = null;
-    }
+    _rxBuffer = '';
 
     final device = _connectedDevice;
     _connectedDevice = null;
@@ -192,10 +248,40 @@ class BleWarningService extends ChangeNotifier {
         await device.disconnect();
       } catch (_) {}
     }
+  }
 
-    if (showStatus) _setStatus('已断开蓝牙连接');
-    unawaited(LockScreenOverlay.hideOverlay());
+  /// 按 2/4/8/15/30 秒退避安排下一次自动重连
+  void _scheduleReconnect() {
+    if (TEST || _manualDisconnect) return;
+    final device = _targetDevice;
+    if (device == null) return;
+
+    _reconnecting = true;
+    _reconnectTimer?.cancel();
+    _reconnectAttempt += 1;
+    final delay = _reconnectDelay(_reconnectAttempt);
+    _setStatus(
+      '蓝牙连接已断开，${delay.inSeconds} 秒后自动重连（第 $_reconnectAttempt 次）',
+    );
+
+    _reconnectTimer = Timer(delay, () {
+      final current = _targetDevice;
+      if (current == null || _manualDisconnect || _connectedDevice != null) {
+        return;
+      }
+      if (_isConnecting) {
+        _scheduleReconnect();
+        return;
+      }
+      unawaited(connectAndSubscribe(current, autoRetry: true));
+    });
     notifyListeners();
+  }
+
+  Duration _reconnectDelay(int attempt) {
+    const seconds = [2, 4, 8, 15, 30];
+    final index = attempt <= seconds.length ? attempt - 1 : seconds.length - 1;
+    return Duration(seconds: seconds[index]);
   }
 
   void _startTestMode() {
@@ -317,14 +403,19 @@ class BleWarningService extends ChangeNotifier {
   void _listenConnectionState(BluetoothDevice device) {
     _connectionSubscription?.cancel();
     _connectionSubscription = device.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.disconnected &&
-          _connectedDevice?.remoteId == device.remoteId) {
-        _connectedDevice = null;
-        unawaited(_clearNotifySubscriptions());
-        _heartbeatWatchdog?.cancel();
-        _heartbeatWatchdog = null;
+      if (state != BluetoothConnectionState.disconnected) return;
+      if (_connectedDevice?.remoteId != device.remoteId) return;
+
+      _connectedDevice = null;
+      unawaited(_clearNotifySubscriptions());
+      _heartbeatWatchdog?.cancel();
+      _heartbeatWatchdog = null;
+
+      if (_manualDisconnect || _targetDevice == null) {
         _setStatus('蓝牙连接已断开');
+        return;
       }
+      _scheduleReconnect();
     });
   }
 

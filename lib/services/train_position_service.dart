@@ -15,6 +15,72 @@ class TrainPositionException implements Exception {
   String toString() => message;
 }
 
+/// 列车运动状态（接口 v=1 新增）
+class TrainMotion {
+  final double speedKmh;
+  final double accelMps2;
+  final double? bearingDeg;
+  final double? travelledM;
+  final double? remainingM;
+  final String? nextStation;
+  final double? etaMin;
+
+  const TrainMotion({
+    required this.speedKmh,
+    required this.accelMps2,
+    this.bearingDeg,
+    this.travelledM,
+    this.remainingM,
+    this.nextStation,
+    this.etaMin,
+  });
+
+  factory TrainMotion.fromJson(Map<String, dynamic> json) {
+    return TrainMotion(
+      speedKmh: (json['speed_kmh'] as num?)?.toDouble() ?? 0,
+      accelMps2: (json['accel_mps2'] as num?)?.toDouble() ?? 0,
+      bearingDeg: (json['bearing_deg'] as num?)?.toDouble(),
+      travelledM: (json['travelled_m'] as num?)?.toDouble(),
+      remainingM: (json['remaining_m'] as num?)?.toDouble(),
+      nextStation: json['next_station'] as String?,
+      etaMin: (json['eta_min'] as num?)?.toDouble(),
+    );
+  }
+}
+
+/// 未来帧位置（接口 v=1 新增），用于轮询间隔内做平滑插值
+class TrainFramePoint {
+  final double dtS; // 相对当前取样时刻的秒数
+  final String? phase;
+  final double lat;
+  final double lon;
+  final double? progress;
+  final double speedKmh;
+  final String? nextStation;
+
+  const TrainFramePoint({
+    required this.dtS,
+    required this.lat,
+    required this.lon,
+    required this.speedKmh,
+    this.phase,
+    this.progress,
+    this.nextStation,
+  });
+
+  factory TrainFramePoint.fromJson(Map<String, dynamic> json) {
+    return TrainFramePoint(
+      dtS: (json['dt_s'] as num?)?.toDouble() ?? 0,
+      phase: json['phase'] as String?,
+      lat: (json['lat'] as num?)?.toDouble() ?? 0,
+      lon: (json['lon'] as num?)?.toDouble() ?? 0,
+      progress: (json['progress'] as num?)?.toDouble(),
+      speedKmh: (json['speed_kmh'] as num?)?.toDouble() ?? 0,
+      nextStation: json['next_station'] as String?,
+    );
+  }
+}
+
 /// 某时刻某包围盒中的一列车
 class TrainPosition {
   final String uid;
@@ -31,6 +97,8 @@ class TrainPosition {
   final double speedKmh;
   final double delayMin; // 正数晚点，负数早点
   final String delayState;
+  final TrainMotion? motion;
+  final List<TrainFramePoint> frames;
 
   const TrainPosition({
     required this.uid,
@@ -47,9 +115,13 @@ class TrainPosition {
     this.to,
     this.nextStation,
     this.line,
+    this.motion,
+    this.frames = const [],
   });
 
   factory TrainPosition.fromJson(Map<String, dynamic> json) {
+    final rawMotion = json['motion'];
+    final rawFrames = json['frames'];
     return TrainPosition(
       uid: json['uid'] as String? ?? '',
       code: json['code'] as String? ?? '',
@@ -65,6 +137,37 @@ class TrainPosition {
       speedKmh: (json['speed_kmh'] as num?)?.toDouble() ?? 0,
       delayMin: (json['delay_min'] as num?)?.toDouble() ?? 0,
       delayState: json['delay_state'] as String? ?? '正点',
+      motion: rawMotion is Map<String, dynamic>
+          ? TrainMotion.fromJson(rawMotion)
+          : null,
+      frames: rawFrames is List
+          ? rawFrames
+              .whereType<Map<String, dynamic>>()
+              .map(TrainFramePoint.fromJson)
+              .toList()
+          : const [],
+    );
+  }
+
+  /// 用插值后的坐标复制一份，供平滑动画期间渲染使用
+  TrainPosition withPoint(double lat, double lon) {
+    return TrainPosition(
+      uid: uid,
+      code: code,
+      level: level,
+      levelName: levelName,
+      lat: lat,
+      lon: lon,
+      phase: phase,
+      from: from,
+      to: to,
+      nextStation: nextStation,
+      line: line,
+      speedKmh: speedKmh,
+      delayMin: delayMin,
+      delayState: delayState,
+      motion: motion,
+      frames: frames,
     );
   }
 }
@@ -261,6 +364,10 @@ class TrainPositionService {
   }
 
   /// 框内列车
+  ///
+  /// 使用接口 v=1 并附带未来帧（默认每 2 秒一帧、共 5 帧，约 10 秒缓冲），
+  /// 客户端据此在两次轮询之间连续移动；请求变慢时先用缓存帧顶着，
+  /// 不会出现忽前忽后的跳动。
   static Future<TrainPositionFrame> fetchBox({
     required String date,
     required double t,
@@ -269,12 +376,19 @@ class TrainPositionService {
     required double maxLon,
     required double maxLat,
     int limit = 400,
+    int frames = 5,
+    double frameStep = 2,
   }) async {
     final body = await _getJson('/box', {
       'date': date,
-      't': t.toStringAsFixed(1),
+      // t 的单位是分钟：必须保留秒级精度。之前只取 1 位小数（6 秒粒度），
+      // 2 秒轮询会让服务端位置在 6 秒一档里来回跳，造成标注忽前忽后。
+      't': t.toStringAsFixed(4),
       'bbox': '$minLon,$minLat,$maxLon,$maxLat',
       'limit': '$limit',
+      'v': '1',
+      'frames': '$frames',
+      'frame_step': '$frameStep',
     });
 
     final rawTrains = body['trains'];

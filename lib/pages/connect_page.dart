@@ -149,7 +149,7 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     try {
       final ready = await _bleService.ensureBluetoothReady();
       if (!ready) return;
-      await _bleService.connectAndSubscribe(device);
+      await _bleService.connectAndSubscribe(device, autoRetry: true);
     } catch (_) {}
   }
 
@@ -170,6 +170,8 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
     final scheme = Theme.of(context).colorScheme;
     final connectedDevice = _bleService.connectedDevice;
     final isConnected = connectedDevice != null;
+    final isReconnecting = _bleService.isReconnecting;
+    final reconnectTarget = _bleService.targetDevice;
 
     return Scaffold(
       appBar: AppBar(title: const Text("蓝牙互助")),
@@ -231,7 +233,8 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
             // 连接状态卡（颜色 + 文本双通道，避免纯颜色表达状态）
             Semantics(
               header: true,
-              label: "蓝牙连接状态：${isConnected ? '已连接' : '未连接'}",
+              label:
+                  "蓝牙连接状态：${isConnected ? '已连接' : (isReconnecting ? '正在自动重连' : '未连接')}",
               child: Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -249,18 +252,30 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
-                          isConnected ? Icons.check_circle : Icons.cancel,
-                          color: isConnected ? const Color(0xFF2E7D32) : const Color(0xFF757575),
+                          isConnected
+                              ? Icons.check_circle
+                              : (isReconnecting ? Icons.sync : Icons.cancel),
+                          color: isConnected
+                              ? const Color(0xFF2E7D32)
+                              : (isReconnecting
+                                  ? const Color(0xFFEF6C00)
+                                  : const Color(0xFF757575)),
                           size: 20,
                         ),
                         const SizedBox(width: 8),
                         ResponsiveText(
                           isConnected
                               ? "当前已连接：${_deviceName(connectedDevice)}"
-                              : "当前无蓝牙设备连接",
+                              : (isReconnecting && reconnectTarget != null
+                                  ? "正在自动重连：${_deviceName(reconnectTarget)}"
+                                  : "当前无蓝牙设备连接"),
                           style: TextStyle(
                             fontSize: 15,
-                            color: isConnected ? const Color(0xFF1B5E20) : const Color(0xFF424242),
+                            color: isConnected
+                                ? const Color(0xFF1B5E20)
+                                : (isReconnecting
+                                    ? const Color(0xFFE65100)
+                                    : const Color(0xFF424242)),
                             fontWeight: FontWeight.bold,
                             height: 1.5,
                           ),
@@ -284,7 +299,9 @@ class _ConnectWarningPageState extends State<ConnectWarningPage> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         FilledButton.icon(
-                          onPressed: isConnected ? _disconnectDevice : null,
+                          onPressed: (isConnected || isReconnecting)
+                              ? _disconnectDevice
+                              : null,
                           style: FilledButton.styleFrom(
                             backgroundColor: scheme.error,
                             foregroundColor: scheme.onError,

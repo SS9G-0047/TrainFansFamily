@@ -5,9 +5,12 @@
 ///   dart run tool/build.dart appbundle     # 构建 Android App Bundle
 ///   dart run tool/build.dart windows       # 构建 Windows
 ///   dart run tool/build.dart web           # 构建 Web
+///   dart run tool/build.dart msix          # 打 MSIX 安装包（自签证书，本地测试用）
+///   dart run tool/build.dart msix --store  # 打 Microsoft Store 上传包
 ///   dart run tool/build.dart apk --release # 带额外参数
 ///
 /// 等价于先执行 dart run tool/generate_version.dart，再执行 flutter build <目标>
+library;
 import 'dart:io';
 
 void main(List<String> args) async {
@@ -19,6 +22,8 @@ void main(List<String> args) async {
     print('  dart run tool/build.dart apk --release');
     print('  dart run tool/build.dart windows');
     print('  dart run tool/build.dart web --release');
+    print('  dart run tool/build.dart msix');
+    print('  dart run tool/build.dart msix --store');
     exit(1);
   }
 
@@ -36,9 +41,32 @@ void main(List<String> args) async {
     exit(genResult.exitCode);
   }
 
-  // 2. 执行 flutter build
+  // 2. 执行构建
   final target = args.first;
   final extraArgs = args.skip(1).toList();
+
+  // msix 插件会自己调用 flutter build windows，这里不能再走 flutter build
+  if (target == 'msix') {
+    final msixArgs = ['run', 'msix:create', ...extraArgs];
+    print('');
+    print('▶ dart ${msixArgs.join(' ')}');
+    print('');
+
+    final msixProcess = await Process.start(
+      Platform.resolvedExecutable,
+      msixArgs,
+      workingDirectory: Directory.current.path,
+      mode: ProcessStartMode.inheritStdio,
+    );
+    final msixExitCode = await msixProcess.exitCode;
+    if (msixExitCode != 0) {
+      print('\n❌ MSIX 打包失败 (exit code: $msixExitCode)');
+    } else {
+      print('\n✅ MSIX 打包完成');
+    }
+    exit(msixExitCode);
+  }
+
   final buildArgs = ['build', target, ...extraArgs];
 
   print('');

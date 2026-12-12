@@ -106,7 +106,10 @@ part '../services/train_search/train_search_widgets.dart';
 // ───────────────────────────────────────────────────────────────────────────
 
 class TrainSearchPage extends StatefulWidget {
-  const TrainSearchPage({super.key});
+  /// 作为子页面嵌入「时刻表」时置 false，由外层提供 AppBar
+  final bool showAppBar;
+
+  const TrainSearchPage({super.key, this.showAppBar = true});
 
   @override
   State<TrainSearchPage> createState() => _TrainSearchPageState();
@@ -481,10 +484,12 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('列车数据查询'),
-        actions: [],
-      ),
+      appBar: widget.showAppBar
+          ? AppBar(
+              title: const Text('列车数据查询'),
+              actions: [],
+            )
+          : null,
       body: Column(
         children: [
           _buildModeSwitch(),
@@ -954,7 +959,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         return ListView.separated(
           padding: const EdgeInsets.all(12),
           itemCount: list.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
           itemBuilder: (_, i) => _runCard(list[i]),
         );
 
@@ -969,7 +974,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
           return ListView.separated(
             padding: const EdgeInsets.all(12),
             itemCount: _stationTrains.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
+            separatorBuilder: (_, _) => const SizedBox(height: 6),
             itemBuilder: (_, i) => _stationTrainCard(_stationTrains[i]),
           );
         }
@@ -1166,7 +1171,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
                     ),
                     decoration: BoxDecoration(
                       color: has
-                          ? cs.primaryContainer.withOpacity(0.6)
+                          ? cs.primaryContainer.withValues(alpha: 0.6)
                           : cs.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(6),
                     ),
@@ -1515,7 +1520,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.10),
+        color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
@@ -1593,7 +1598,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               itemCount: _kBoardSlots.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (_, i) => ChoiceChip(
                 label: Text(
                   _kBoardSlots[i],
@@ -1619,7 +1624,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
             margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: Colors.orange.withOpacity(0.12),
+              color: Colors.orange.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Row(
@@ -1644,7 +1649,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
           child: ListView.separated(
             padding: const EdgeInsets.all(12),
             itemCount: items.length + 1,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
+            separatorBuilder: (_, _) => const SizedBox(height: 6),
             itemBuilder: (_, i) =>
                 i >= items.length ? _boardFooter(b) : _boardCard(items[i]),
           ),
@@ -2618,7 +2623,7 @@ class _PsSearchPageState extends State<_PsSearchPage> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.10),
+        color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Column(

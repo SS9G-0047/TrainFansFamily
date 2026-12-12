@@ -78,8 +78,8 @@ class _RailwayApi {
       'User-Agent': _kUserAgent,
       'Accept': '*/*',
       'Accept-Language': 'zh-CN,zh;q=0.9',
-      if (referer != null) 'Referer': referer,
-      if (origin != null) 'Origin': origin,
+      'Referer': ?referer,
+      'Origin': ?origin,
       if (_cookies.isNotEmpty) 'Cookie': _cookieHeader,
     };
     final res = await _client
@@ -102,7 +102,7 @@ class _RailwayApi {
             'User-Agent': _kUserAgent,
             'Accept': 'application/json, text/plain, */*',
             'Accept-Language': 'zh-CN,zh;q=0.9',
-            if (referer != null) 'Referer': referer,
+            'Referer': ?referer,
           },
         )
         .timeout(const Duration(seconds: 20));
@@ -1613,7 +1613,7 @@ class _RailwayApi {
       final follow = _pasNextUrlLooksValid(next.nextUrl, next.pages)
           ? next.nextUrl
           : null;
-      if (follow != null) tries.add(follow!);
+      if (follow != null) tries.add(follow);
       tries.add(_pasPageUri(_kPasCarBase, kw, type, wantPage).toString());
       tries.addAll(_pasPageUrlVariants(_kPasCarBase, kw, type, wantPage));
 
@@ -1679,7 +1679,7 @@ class _RailwayApi {
       final follow = _pasNextUrlLooksValid(next.nextUrl, next.pages)
           ? next.nextUrl
           : null;
-      if (follow != null) tries.add(follow!);
+      if (follow != null) tries.add(follow);
       tries.add(_pasPageUri(_kPasLocoBase, kw, type, wantPage).toString());
       tries.addAll(_pasPageUrlVariants(_kPasLocoBase, kw, type, wantPage));
 

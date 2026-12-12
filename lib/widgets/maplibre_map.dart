@@ -3,7 +3,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../config/app_endpoints.dart';
 
-import 'maplibre_map_mobile.dart'
+import 'maplibre_map_native.dart'
     if (dart.library.html) 'maplibre_map_web.dart'
     as platform;
 

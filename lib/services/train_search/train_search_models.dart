@@ -302,8 +302,7 @@ class _LateInfo {
   const _LateInfo({
     this.lateMin,
     this.realTime = '',
-    this.note = '',
-  });
+  }) : note = '';
 
   bool get known => lateMin != null || realTime.isNotEmpty;
 
@@ -688,7 +687,7 @@ class _LocoItem {
   String get title => locoNo;
 
   String get subtitle => <String>[
-        '${bureau}${depot}'.trim(),
+        '$bureau$depot'.trim(),
         factory,
         note,
       ].where((e) => e.isNotEmpty).join('　');
@@ -858,9 +857,8 @@ class _EmuPart {
   const _EmuPart({
     this.records = const <_EmuRecord>[],
     this.profiles = const <_EmuProfile>[],
-    this.error,
     this.sourceName = '',
-  });
+  }) : error = null;
 
   _EmuPart.error(this.sourceName, this.error)
       : records = const <_EmuRecord>[],
