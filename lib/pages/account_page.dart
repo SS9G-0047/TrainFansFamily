@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/account_user.dart';
 import '../services/account/account_service.dart';
 import '../services/account/trip_sync_service.dart';
 import '../widgets/a11y.dart';
 import '../widgets/status_snackbar.dart';
+import '../widgets/trip_share_agreement.dart';
 import 'terms_page.dart';
 
 /// 车迷驿账号页：手机号 + 短信验证码登录，查看本人账号信息。
@@ -37,6 +39,36 @@ class _AccountPageState extends State<AccountPage> {
     // 正常情况下 main() 已开始初始化；这里兜底直接进入本页的情况。
     if (!_account.ready) unawaited(_account.initialize());
     unawaited(_refreshCaptcha());
+    unawaited(_loadAgreement());
+  }
+
+  /// 《行程共享协议》：签署＝开通账号，登录前必须勾选
+  static const String _agreementPrefsKey = 'trip_share_agreement_version';
+  bool _agreed = false;
+
+  Future<void> _loadAgreement() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      if (prefs.getString(_agreementPrefsKey) == kTripShareAgreementVersion) {
+        setState(() => _agreed = true);
+      }
+    } catch (_) {
+      // 读不到就当作没同意，让用户重新勾选
+    }
+  }
+
+  Future<void> _acceptAgreement() async {
+    if (_agreed) return;
+    final ok = await showTripShareAgreement(context);
+    if (!mounted || !ok) return;
+    setState(() => _agreed = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_agreementPrefsKey, kTripShareAgreementVersion);
+    } catch (_) {
+      // 本地记录失败不影响本次登录
+    }
   }
 
   @override
@@ -117,6 +149,10 @@ class _AccountPageState extends State<AccountPage> {
 
   Future<void> _login() async {
     if (_submitting) return;
+    if (!_agreed) {
+      setState(() => _error = '请先阅读并勾选同意《车迷驿 行程共享协议（含账号同步）》');
+      return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
       _submitting = true;
@@ -346,6 +382,43 @@ class _AccountPageState extends State<AccountPage> {
         ],
       ),
       const SizedBox(height: 12),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Checkbox(
+            value: _agreed,
+            semanticLabel: '我已阅读并同意车迷驿行程共享协议',
+            onChanged: (value) async {
+              if (value == true) {
+                await _acceptAgreement();
+              } else {
+                setState(() => _agreed = false);
+              }
+            },
+          ),
+          Expanded(
+            child: GestureDetector(
+              onTap: _acceptAgreement,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text.rich(
+                  TextSpan(
+                    style: theme.textTheme.bodySmall,
+                    children: [
+                      const TextSpan(text: '我已阅读并同意'),
+                      TextSpan(
+                        text: '《车迷驿 行程共享协议（含账号同步）》',
+                        style: TextStyle(color: theme.colorScheme.primary),
+                      ),
+                      const TextSpan(text: '，签署即开通账号并允许行程上传同步。'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
       if (_error != null) ...[
         const SizedBox(height: 12),
         _buildErrorBanner(theme, _error!),
