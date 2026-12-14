@@ -62,7 +62,7 @@ class _HistoryPageState extends State<HistoryPage> {
         title: ResponsiveText(
           _manageMode
               ? "已选 ${_selectedForDeletion.length} 项"
-              : "历史预警记录",
+              : "历史互助记录",
           style: Theme.of(context).textTheme.titleLarge,
         ),
         actions: [

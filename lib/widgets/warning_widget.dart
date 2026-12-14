@@ -12,8 +12,10 @@ Widget buildWarningText(String source, BuildContext context) {
       : const Color(0xFF48BB78);
   final labelColor = contrastOn(labelBg);
 
-  // 正文颜色：保证 AAA 对比度
-  final contentColor = contrastOn(scheme.onPrimaryContainer);
+  // 正文颜色：必须按**实际背景**算对比度。
+  // 不能拿 onPrimaryContainer 当背景去算——它在浅色主题里是深色，
+  // contrastOn 会返回白色，结果白字压在浅灰卡片上根本看不清。
+  final contentColor = contrastOn(scheme.surfaceContainerHigh);
 
   if (!source.contains("：")) {
     return ResponsiveText(
@@ -62,7 +64,7 @@ Widget buildWarningPanel(BuildContext context, List<String> warningList) {
   final panelBg = scheme.surfaceContainerHigh;
 
   return Semantics(
-    label: "实时行车预警信息",
+    label: "好友互助信息",
     header: true,
     child: Container(
       width: double.infinity,
@@ -80,7 +82,7 @@ Widget buildWarningPanel(BuildContext context, List<String> warningList) {
               Icon(Icons.warning_amber, color: headerIconColor, size: 22),
               const SizedBox(width: 6),
               ResponsiveText(
-                "实时行车预警信息",
+                "好友互助信息",
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
@@ -93,7 +95,7 @@ Widget buildWarningPanel(BuildContext context, List<String> warningList) {
           const SizedBox(height: 10),
           if (warningList.isEmpty)
             ResponsiveText(
-              "暂无预警信息",
+              "暂无互助信息",
               style: TextStyle(
                 fontSize: 14,
                 color: scheme.onSurfaceVariant,

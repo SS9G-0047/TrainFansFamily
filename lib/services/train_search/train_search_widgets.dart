@@ -565,19 +565,14 @@ Widget _lateBadge(BuildContext context, _LateInfo? late) {
 }
 
 /// 详情页脚注：说明里程 / 担当 / 正晚点各自的数据来源（两个详情页共用）
-Widget _trainDetailFooter(BuildContext context, _TrainDetail d) {
-  final c = d.consist;
-  final n = d.consists.length;
-  final parts = <String>[
-    d.hasMileage ? '里程 ${d.mileageSource}' : '里程 暂无数据',
-    (c == null || c.title.isEmpty)
-        ? (d.isEmu ? '担当车组 暂无数据' : '车型 暂无数据')
-        : (d.isEmu
-            ? '担当车组 ${c.source.isEmpty ? '第三方数据源' : c.source}'
-                '（近 $n 组）'
-            : '车型 ${c.source.isEmpty ? '12306' : c.source}'),
-    _kLateEnabled ? '正晚点 12306（仅当天附近）' : '正晚点 未启用',
-  ];
+Widget _trainDetailFooter(
+  BuildContext context,
+  _TrainDetail d, {
+  bool offline = false,
+}) {
+  final parts = offline
+      ? const <String>['数据来源 本地离线时刻表（不含里程 / 担当 / 正晚点）']
+      : _onlineDetailSourceParts(d);
   return Container(
     width: double.infinity,
     color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -587,6 +582,21 @@ Widget _trainDetailFooter(BuildContext context, _TrainDetail d) {
       style: const TextStyle(fontSize: 11, color: Colors.grey),
     ),
   );
+}
+
+List<String> _onlineDetailSourceParts(_TrainDetail d) {
+  final c = d.consist;
+  final n = d.consists.length;
+  return <String>[
+    d.hasMileage ? '里程 ${d.mileageSource}' : '里程 暂无数据',
+    (c == null || c.title.isEmpty)
+        ? (d.isEmu ? '担当车组 暂无数据' : '车型 暂无数据')
+        : (d.isEmu
+            ? '担当车组 ${c.source.isEmpty ? '第三方数据源' : c.source}'
+                '（近 $n 组）'
+            : '车型 ${c.source.isEmpty ? '12306' : c.source}'),
+    _kLateEnabled ? '正晚点 12306（仅当天附近）' : '正晚点 未启用',
+  ];
 }
 
 /// 车次详情主体（头部 + 经停列表）：

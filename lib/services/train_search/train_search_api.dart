@@ -199,6 +199,7 @@ class _RailwayApi {
           code: code,
           pinyin: f[3].trim(),
           initials: f[0].trim(),
+          city: f.length > 7 ? f[7].trim() : '',
         ),
       );
       _codeToName[code] = name;
@@ -233,6 +234,27 @@ class _RailwayApi {
     for (final s in _stations) {
       if (s.initials.toLowerCase() == lower ||
           s.pinyin.toLowerCase() == lower) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  /// 只接受完全命中的车站（站名 / 电报码 / 全拼 / 简写全等）。
+  /// 「模糊站名」未勾选时使用：输「北京」只能得到「北京」，不会落到「北京南」。
+  _Station? findStationExact(String keyword) {
+    final q = keyword.trim();
+    if (q.isEmpty) return null;
+    final upper = q.toUpperCase();
+    final lower = q.toLowerCase();
+    if (_stations.isEmpty && RegExp(r'^[A-Z]{3}$').hasMatch(upper)) {
+      return _Station(name: upper, code: upper, pinyin: '', initials: '');
+    }
+    for (final s in _stations) {
+      if (s.name == q ||
+          s.code.toUpperCase() == upper ||
+          s.pinyin.toLowerCase() == lower ||
+          s.initials.toLowerCase() == lower) {
         return s;
       }
     }

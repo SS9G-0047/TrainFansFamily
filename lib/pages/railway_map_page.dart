@@ -16,7 +16,10 @@ import 'camera_position_page.dart';
 import 'train_position_detail_page.dart';
 
 class RailwayMapPage extends StatefulWidget {
-  const RailwayMapPage({super.key});
+  /// 作为底部菜单分栏嵌入时置 false，去掉顶部标题栏
+  final bool showAppBar;
+
+  const RailwayMapPage({super.key, this.showAppBar = true});
 
   @override
   State<RailwayMapPage> createState() => _RailwayMapPageState();
@@ -283,8 +286,13 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 作为分栏使用时没有标题栏，地图仍然铺满，但浮层要躲开状态栏
+    final topInset =
+        widget.showAppBar ? 0.0 : MediaQuery.paddingOf(context).top;
     return Scaffold(
-      appBar: AppBar(title: const Text('铁路地图浏览')),
+      appBar: widget.showAppBar
+          ? AppBar(title: const Text('铁路地图浏览'))
+          : null,
       floatingActionButton: _selectedTrainUid == null
           ? FloatingActionButton.extended(
               onPressed: _locate,
@@ -322,7 +330,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
           Align(
             alignment: Alignment.topRight,
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.fromLTRB(12, 12 + topInset, 12, 12),
               child: _buildMapControls(),
             ),
           ),
@@ -545,7 +553,8 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     return [
       Positioned(
         left: 12,
-        top: 12,
+        top: 12 +
+            (widget.showAppBar ? 0.0 : MediaQuery.paddingOf(context).top),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: available),
           child: Material(

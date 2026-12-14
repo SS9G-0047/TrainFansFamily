@@ -43,7 +43,7 @@ class BleWarningService extends ChangeNotifier {
   DateTime? _lastHeartbeatAt;
   DateTime? _lastBusinessMessageAt;
   DateTime? _listeningStartedAt;
-  String _statusText = '未连接蓝牙预警器';
+  String _statusText = '未连接好友设备';
   String _rxBuffer = '';
   bool _isConnecting = false;
   bool _nextTestPushIsSample = true;
@@ -148,7 +148,7 @@ class BleWarningService extends ChangeNotifier {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _setStatus(
-      wasReconnecting ? '正在自动重连蓝牙预警器…' : '正在连接蓝牙预警器...',
+      wasReconnecting ? '正在自动重连好友设备…' : '正在连接好友设备...',
     );
     notifyListeners();
 

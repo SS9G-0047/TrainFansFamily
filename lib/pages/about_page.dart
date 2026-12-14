@@ -11,8 +11,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/terms_service.dart';
 import '../theme/responsive_text.dart';
 import '../widgets/status_snackbar.dart';
+import 'terms_page.dart';
 
 /// ────────────────────────────────────────────────────────────
 /// 应用元信息：发布前把这里替换成真实内容即可，页面无需改动
@@ -134,6 +136,10 @@ class AboutPage extends StatelessWidget {
                   const SizedBox(height: 12),
                   const _QrCard(),
                   const SizedBox(height: 24),
+                  const _SectionTitle('使用条款'),
+                  const SizedBox(height: 10),
+                  const _TermsCard(),
+                  const SizedBox(height: 24),
                   const _SectionTitle('法律与致谢'),
                   const SizedBox(height: 10),
                   const _LegalCard(),
@@ -151,9 +157,96 @@ class AboutPage extends StatelessWidget {
   }
 }
 
+/// 使用条款：查看全文 / 撤回同意
+class _TermsCard extends StatelessWidget {
+  const _TermsCard();
+
+  String _summary() {
+    final terms = TermsService.instance;
+    if (!terms.accepted) return '未同意，需同意后才能使用本应用';
+    final at = terms.acceptedAt;
+    if (at == null) return '已同意';
+    final m = at.month.toString().padLeft(2, '0');
+    final d = at.day.toString().padLeft(2, '0');
+    return '已同意（${at.year}/$m/$d）';
+  }
+
+  Future<void> _revoke(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('撤回同意'),
+        content: const Text(
+          '撤回后将立即退出并无法使用本应用，需重新阅读并同意《使用条款》才能继续使用。'
+          '本机行程数据不会被自动删除，您可以在撤回前自行清空。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认撤回'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    await TermsService.instance.revoke();
+    if (!context.mounted) return;
+    // 关掉关于页等上层页面，让条款闸门立即露出来
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: TermsService.instance,
+      builder: (context, _) {
+        final accepted = TermsService.instance.accepted;
+        return Card(
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          color: cs.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: cs.outlineVariant),
+          ),
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('使用条款'),
+                subtitle: Text(_summary()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const TermsPage(reviewOnly: true),
+                  ),
+                ),
+              ),
+              if (accepted) ...[
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: Icon(Icons.undo, color: cs.error),
+                  title: Text('撤回同意', style: TextStyle(color: cs.error)),
+                  subtitle: const Text('撤回后立即退出，需重新同意才能继续使用'),
+                  onTap: () => _revoke(context),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// ── 顶部：图标 + 名称 + 版本 + 标语 ──────────────────────────
-class _HeroCard extends StatelessWidget {
-  const _HeroCard();
+class _HeroCard extends StatelessWidget {  const _HeroCard();
 
   @override
   Widget build(BuildContext context) {

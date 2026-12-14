@@ -10,7 +10,11 @@ import '../services/announcement_service.dart';
 class AnnouncementTicker extends StatefulWidget {
   final List<Announcement> items;
 
-  const AnnouncementTicker({super.key, required this.items});
+  /// 用户主动关闭滚动公告；为 null 时不显示关闭按钮。
+  /// 调用方负责记住「已关闭的是哪一版公告」，公告更新后应重新展示。
+  final VoidCallback? onClose;
+
+  const AnnouncementTicker({super.key, required this.items, this.onClose});
 
   @override
   State<AnnouncementTicker> createState() => _AnnouncementTickerState();
@@ -151,6 +155,17 @@ class _AnnouncementTickerState extends State<AnnouncementTicker>
                 ),
               ),
             ),
+            if (widget.onClose != null) ...[
+              IconButton(
+                tooltip: '关闭滚动公告',
+                icon: const Icon(Icons.close, size: 16),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                onPressed: widget.onClose,
+              ),
+              const SizedBox(width: 4),
+            ],
           ],
         ),
       ),

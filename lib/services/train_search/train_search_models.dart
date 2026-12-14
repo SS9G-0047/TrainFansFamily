@@ -252,11 +252,16 @@ class _Station {
   final String pinyin;
   final String initials;
 
+  /// 所属城市名（来自 12306 车站字典第 8 列，如「北京」）；
+  /// 用于「模糊站名」时把同城所有车站一起列出。
+  final String city;
+
   const _Station({
     required this.name,
     required this.code,
     required this.pinyin,
     required this.initials,
+    this.city = '',
   });
 }
 

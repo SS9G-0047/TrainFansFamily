@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import '../models/ble_warning_message.dart';
+import '../services/account/account_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/lock_screen_overlay.dart';
 import '../services/tts_service.dart';
 import '../widgets/a11y.dart';
 import '../widgets/status_snackbar.dart';
+import 'account_page.dart';
+import 'ticket_12306_settings_page.dart';
 
 class SettingPage extends StatefulWidget {
   const SettingPage({super.key});
@@ -40,7 +43,10 @@ class _SettingPageState extends State<SettingPage> {
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          A11ySectionHeader(title: "浮窗与通知", leadingIcon: Icons.picture_in_picture_alt),
+          A11ySectionHeader(
+            title: "浮窗与通知",
+            leadingIcon: Icons.picture_in_picture_alt,
+          ),
           A11ySwitchListTile(
             value: _settings.floatingOverlayEnabled,
             title: "浮窗开关",
@@ -56,7 +62,7 @@ class _SettingPageState extends State<SettingPage> {
           A11ySwitchListTile(
             value: _settings.homeWarningEnabled,
             title: "主页显示开关",
-            subtitle: "控制首页顶部实时行车预警信息卡片是否显示",
+            subtitle: "控制工具箱顶部好友互助信息卡片是否显示",
             secondaryIcon: Icons.home,
             onChanged: (value) async {
               await _settings.setHomeWarningEnabled(value);
@@ -80,6 +86,51 @@ class _SettingPageState extends State<SettingPage> {
             secondaryIcon: Icons.brightness_6,
             onChanged: (value) async {
               await _settings.setFollowSystemTheme(value);
+            },
+          ),
+          const SizedBox(height: 8),
+          A11ySectionHeader(
+            title: "账号与数据",
+            leadingIcon: Icons.account_circle_outlined,
+          ),
+          AnimatedBuilder(
+            animation: AccountService.instance,
+            builder: (context, _) {
+              final account = AccountService.instance;
+              final user = account.user;
+              final subtitle = user == null
+                  ? "手机号验证码登录；登录后行程自动加密同步到云端"
+                  : "${user.displayName} · ${user.maskedPhone}";
+              return ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: const Text("我的账号"),
+                subtitle: Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AccountPage()),
+                  );
+                },
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.train_outlined),
+            title: const Text("12306 账号"),
+            subtitle: const Text("登录后可导入本人的 12306 行程，凭证仅保存在本机"),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const Ticket12306SettingsPage(),
+                ),
+              );
             },
           ),
           const SizedBox(height: 8),

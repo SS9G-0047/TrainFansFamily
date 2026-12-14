@@ -17,7 +17,7 @@ class WarningNotificationService {
   static const int _warningNotificationId = 1001;
   static const String _channelId = 'train_warning_lock_screen_silent';
   static const String _channelName = '火车预警锁屏通知';
-  static const String _channelDescription = '用于在锁屏和通知中心常驻显示实时行车预警信息（静音，语音由TTS播放）';
+  static const String _channelDescription = '用于在锁屏和通知中心常驻显示好友互助信息（静音，语音由TTS播放）';
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -94,11 +94,11 @@ class WarningNotificationService {
           ongoing: true,
           autoCancel: false,
           onlyAlertOnce: true,
-          ticker: '收到新的火车预警信息',
+          ticker: '收到新的好友互助信息',
           styleInformation: BigTextStyleInformation(
             detail,
             contentTitle: title,
-            summaryText: '实时行车预警信息',
+            summaryText: '好友互助信息',
           ),
         ),
         iOS: const DarwinNotificationDetails(

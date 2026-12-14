@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'pages/home_page.dart';
+import 'pages/terms_page.dart';
+import 'services/account/account_service.dart';
+import 'services/account/trip_sync_service.dart';
 import 'services/app_settings_service.dart';
 import 'services/camera_position_share_service.dart';
 import 'services/incoming_file_service.dart';
+import 'services/terms_service.dart';
 import 'services/warning_notification_service.dart';
 import 'theme/a11y_color.dart';
 import 'theme/accessibility_theme.dart';
@@ -19,8 +25,9 @@ Future<void> _handleIncomingFile(String? path) async {
   _handlingIncomingFile = true;
   IncomingFileService.instance.incomingPath.value = null;
   try {
-    final result =
-        await CameraPositionShareService.instance.importFromPath(path);
+    final result = await CameraPositionShareService.instance.importFromPath(
+      path,
+    );
     if (result == null) return;
     final context = rootNavigatorKey.currentContext;
     if (context == null || !context.mounted) return;
@@ -51,8 +58,12 @@ Future<void> main() async {
     final exceptionStr = details.exception.toString();
     final stackStr = details.stack?.toString() ?? '';
 
-    if (exceptionStr.contains('Attempted to send a key down event when no keys are in keysPressed') ||
-        exceptionStr.contains('Unable to parse JSON message: The document is empty')) {
+    if (exceptionStr.contains(
+          'Attempted to send a key down event when no keys are in keysPressed',
+        ) ||
+        exceptionStr.contains(
+          'Unable to parse JSON message: The document is empty',
+        )) {
       return;
     }
 
@@ -87,6 +98,12 @@ Future<void> main() async {
 
   await WarningNotificationService.instance.initialize();
   await IncomingFileService.instance.initialize();
+  // 条款同意状态必须在首帧前读到，否则会先闪一下主界面再跳条款页
+  await TermsService.instance.initialize();
+  // 账号登录态在后台读取，不阻塞首帧
+  unawaited(AccountService.instance.initialize());
+  // 登录后自动同步行程（未登录不会发起任何请求）
+  TripSyncService.instance.initialize();
   IncomingFileService.instance.incomingPath.addListener(() {
     _handleIncomingFile(IncomingFileService.instance.incomingPath.value);
   });
@@ -95,7 +112,6 @@ Future<void> main() async {
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
-
   @override
   Widget build(BuildContext context) {
     final settings = AppSettingsService.instance;
@@ -135,9 +151,32 @@ class MyApp extends StatelessWidget {
               : ThemeMode.light,
           theme: lightTheme,
           darkTheme: darkTheme,
-          home: applyClampedTextScaling(const MyHomePage(title: '首页')),
+          home: applyClampedTextScaling(const TermsGate()),
           debugShowCheckedModeBanner: false,
         );
+      },
+    );
+  }
+}
+
+/// 条款闸门：未同意《使用条款》时只显示条款页，同意后才进入主界面。
+/// 用户在设置里撤回同意后，这里会立即退回条款页。
+class TermsGate extends StatelessWidget {
+  const TermsGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: TermsService.instance,
+      builder: (context, _) {
+        final terms = TermsService.instance;
+        if (!terms.ready) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (!terms.accepted) return const TermsPage();
+        return const MyHomePage(title: '首页');
       },
     );
   }

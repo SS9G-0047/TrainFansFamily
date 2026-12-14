@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../models/trip_record.dart';
+import '../services/account/account_service.dart';
+import '../services/account/trip_sync_service.dart';
 import '../services/trip_service.dart';
 import '../theme/responsive_text.dart';
 import '../widgets/a11y.dart';
 import '../widgets/semantic_icon.dart';
+import 'import_12306_page.dart';
 import 'trip_detail_page.dart';
 
 class TripHistoryPage extends StatefulWidget {
@@ -16,16 +19,22 @@ class TripHistoryPage extends StatefulWidget {
 
 class _TripHistoryPageState extends State<TripHistoryPage> {
   final TripService _tripService = TripService.instance;
+  final TripSyncService _syncService = TripSyncService.instance;
+  final AccountService _account = AccountService.instance;
 
   @override
   void initState() {
     super.initState();
     _tripService.addListener(_refresh);
+    _syncService.addListener(_refresh);
+    _account.addListener(_refresh);
   }
 
   @override
   void dispose() {
     _tripService.removeListener(_refresh);
+    _syncService.removeListener(_refresh);
+    _account.removeListener(_refresh);
     super.dispose();
   }
 
@@ -41,6 +50,17 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
       appBar: AppBar(
         title: const Text("历史行程"),
         actions: [
+          SemanticIconButton(
+            icon: Icons.train_outlined,
+            tooltip: "从 12306 导入",
+            semanticLabel: "从 12306 导入行程",
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const Import12306Page()),
+              );
+            },
+          ),
           if (history.isNotEmpty)
             SemanticIconButton(
               icon: Icons.delete_sweep,
@@ -58,21 +78,76 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
             )
           : ListView.builder(
               padding: const EdgeInsets.all(12),
-              itemCount: history.length,
+              itemCount: history.length + 1,
               itemBuilder: (context, index) {
-                final record = history[index];
+                if (index == 0) return _buildSummaryCard(history);
+                final record = history[index - 1];
                 return _buildHistoryCard(record);
               },
             ),
     );
   }
 
+  /// 累计统计：行程数、累计里程与累计花费。
+  Widget _buildSummaryCard(List<TripRecord> history) {
+    final cs = Theme.of(context).colorScheme;
+    var totalDistance = 0.0;
+    var totalPrice = 0.0;
+    var withPrice = 0;
+    for (final record in history) {
+      totalDistance += record.displayDistance;
+      if (record.price > 0) {
+        totalPrice += record.price;
+        withPrice++;
+      }
+    }
+    final distanceText = totalDistance >= 10000
+        ? "${(totalDistance / 10000).toStringAsFixed(2)} 万"
+        : totalDistance.toStringAsFixed(1);
+    final priceText = totalPrice >= 10000
+        ? "${(totalPrice / 10000).toStringAsFixed(2)} 万"
+        : totalPrice.toStringAsFixed(2);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                _miniStat("行程", "${history.length} 次"),
+                _miniStat("累计里程", "$distanceText km"),
+                _miniStat("累计花费", "¥$priceText"),
+              ],
+            ),
+            if (withPrice > 0 && withPrice < history.length)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  "花费统计包含 $withPrice 条有票价的行程",
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildHistoryCard(TripRecord record) {
     final duration = record.duration;
-    final durationStr =
-        "${duration.inHours.toString().padLeft(2, '0')}:"
-        "${(duration.inMinutes % 60).toString().padLeft(2, '0')}:"
-        "${(duration.inSeconds % 60).toString().padLeft(2, '0')}";
+    final durationStr = record.endedAt == null && record.isImported
+        ? "--"
+        : "${duration.inHours.toString().padLeft(2, '0')}:"
+              "${(duration.inMinutes % 60).toString().padLeft(2, '0')}:"
+              "${(duration.inSeconds % 60).toString().padLeft(2, '0')}";
+    final detailBits = [
+      if (record.routeLabel.isNotEmpty) record.routeLabel,
+      if (record.seatType.isNotEmpty) record.seatType,
+      if (record.seatName.isNotEmpty) record.seatName,
+      if (record.price > 0) "¥${record.price.toStringAsFixed(2)}",
+    ];
 
     final cs = Theme.of(context).colorScheme;
     return Card(
@@ -81,9 +156,7 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
         onTap: () {
           Navigator.push(
             context,
-            MaterialPageRoute(
-              builder: (_) => TripDetailPage(record: record),
-            ),
+            MaterialPageRoute(builder: (_) => TripDetailPage(record: record)),
           );
         },
         borderRadius: BorderRadius.circular(12),
@@ -109,7 +182,8 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
                         ),
                         ResponsiveText(
                           "${record.tripType.label}"
-                          "${record.identifier.isNotEmpty ? ' · ${record.tripType.idLabel}：${record.identifier}' : ''}",
+                          "${record.identifier.isNotEmpty ? ' · ${record.tripType.idLabel}：${record.identifier}' : ''}"
+                          "${record.source != TripSource.local ? ' · ${record.source.label}' : ''}",
                           style: TextStyle(
                             color: cs.onSurfaceVariant,
                             fontSize: 12,
@@ -129,23 +203,75 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
                 ],
               ),
               const SizedBox(height: 4),
-              ResponsiveText(
-                _formatDateTime(record.startedAt),
-                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+              Row(
+                children: [
+                  Expanded(
+                    child: ResponsiveText(
+                      _formatDateTime(record.startedAt),
+                      style: TextStyle(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  _buildCloudBadge(record),
+                ],
               ),
+              if (detailBits.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                ResponsiveText(
+                  detailBits.join(" · "),
+                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+                ),
+              ],
               const SizedBox(height: 8),
               Row(
                 children: [
                   _miniStat("均速", record.averageSpeed.toStringAsFixed(1)),
-                  _miniStat("最高", record.maxSpeed.toStringAsFixed(0)),
-                  _miniStat("里程", record.totalDistance.toStringAsFixed(2)),
+                  _miniStat(
+                    "最高",
+                    record.hasTrack ? record.maxSpeed.toStringAsFixed(0) : "--",
+                  ),
+                  _miniStat("里程", record.displayDistance.toStringAsFixed(2)),
                   _miniStat("时长", durationStr),
                 ],
               ),
+              if (!record.hasTrack) ...[
+                const SizedBox(height: 6),
+                ResponsiveText(
+                  "未记录定位轨迹",
+                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+                ),
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// 单条行程的云端状态标记。
+  Widget _buildCloudBadge(TripRecord record) {
+    final cs = Theme.of(context).colorScheme;
+    final state = _syncService.cloudStateOf(record);
+    final icon = switch (state) {
+      TripCloudState.synced => Icons.cloud_done_outlined,
+      TripCloudState.pending =>
+        _syncService.syncing
+            ? Icons.cloud_sync_outlined
+            : Icons.cloud_upload_outlined,
+      TripCloudState.localOnly => Icons.cloud_off_outlined,
+    };
+    final color = state == TripCloudState.synced
+        ? cs.primary
+        : cs.onSurfaceVariant;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 3),
+        Text(state.label, style: TextStyle(fontSize: 11, color: color)),
+      ],
     );
   }
 
@@ -158,7 +284,12 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
       TripType.train => Icons.train,
       TripType.airplane => Icons.flight,
     };
-    return SemanticIcon(icon, semanticLabel: '行程类型', color: cs.primary, size: 28);
+    return SemanticIcon(
+      icon,
+      semanticLabel: '行程类型',
+      color: cs.primary,
+      size: 28,
+    );
   }
 
   Widget _miniStat(String label, String value) {
@@ -166,7 +297,10 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
     return Expanded(
       child: Column(
         children: [
-          ResponsiveText(label, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+          ResponsiveText(
+            label,
+            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+          ),
           ResponsiveText(
             value,
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
@@ -183,7 +317,10 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
       title: '删除行程',
       content: ResponsiveText("确定删除「${record.displayTitle}」？"),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("取消")),
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text("取消"),
+        ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
           style: FilledButton.styleFrom(
@@ -206,7 +343,10 @@ class _TripHistoryPageState extends State<TripHistoryPage> {
       title: '清空全部历史',
       content: const ResponsiveText("确定清空所有历史行程记录？此操作不可撤销。"),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("取消")),
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text("取消"),
+        ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
           style: FilledButton.styleFrom(

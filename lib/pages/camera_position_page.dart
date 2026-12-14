@@ -52,7 +52,10 @@ Future<void> _sharePositionFromContext(
 }
 
 class CameraPositionPage extends StatefulWidget {
-  const CameraPositionPage({super.key});
+  /// 作为底部菜单分栏嵌入时置 false，去掉顶部标题栏
+  final bool showAppBar;
+
+  const CameraPositionPage({super.key, this.showAppBar = true});
 
   @override
   State<CameraPositionPage> createState() => _CameraPositionPageState();
@@ -87,6 +90,39 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
       _manageMode = !_manageMode;
       if (!_manageMode) _selectedForDeletion.clear();
     });
+  }
+
+  /// 标题栏右侧的操作；作为分栏去掉标题栏时，这几个操作会挪到列表顶部
+  List<Widget> _buildAppBarActions(BuildContext context) {
+    return [
+      SemanticIconButton(
+        icon: _manageMode ? Icons.close : Icons.manage_history,
+        tooltip: _manageMode ? "退出管理模式" : "进入管理模式",
+        semanticLabel: _manageMode ? "退出管理模式" : "进入管理模式",
+        onPressed: _toggleManageMode,
+      ),
+      PopupMenuButton<String>(
+        icon: const Icon(Icons.share),
+        tooltip: "分享或导入机位",
+        onSelected: (value) {
+          if (value == 'share_all') _shareAllAction();
+          if (value == 'import') _importAction();
+          if (value == 'paste') _pasteImportAction();
+        },
+        itemBuilder: (context) => [
+          const PopupMenuItem(
+            value: 'share_all',
+            child: Text('分享全部机位'),
+          ),
+          const PopupMenuItem(value: 'import', child: Text('导入机位数据')),
+          if (!_isMobile)
+            const PopupMenuItem(
+              value: 'paste',
+              child: Text('粘贴导入（Ctrl+V）'),
+            ),
+        ],
+      ),
+    ];
   }
 
   bool get _isMobile =>
@@ -204,40 +240,14 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
       _treeExpansionInitialized = true;
     }
     return Scaffold(
-      appBar: AppBar(
-        title: ResponsiveText(_manageMode
-            ? "已选 ${_selectedForDeletion.length} 项"
-            : "机位管理"),
-        actions: [
-          SemanticIconButton(
-            icon: _manageMode ? Icons.close : Icons.manage_history,
-            tooltip: _manageMode ? "退出管理模式" : "进入管理模式",
-            semanticLabel: _manageMode ? "退出管理模式" : "进入管理模式",
-            onPressed: _toggleManageMode,
-          ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.share),
-            tooltip: "分享或导入机位",
-            onSelected: (value) {
-              if (value == 'share_all') _shareAllAction();
-              if (value == 'import') _importAction();
-              if (value == 'paste') _pasteImportAction();
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'share_all',
-                child: Text('分享全部机位'),
-              ),
-              const PopupMenuItem(value: 'import', child: Text('导入机位数据')),
-              if (!_isMobile)
-                const PopupMenuItem(
-                  value: 'paste',
-                  child: Text('粘贴导入（Ctrl+V）'),
-                ),
-            ],
-          ),
-        ],
-      ),
+      appBar: !widget.showAppBar
+          ? null
+          : AppBar(
+              title: ResponsiveText(_manageMode
+                  ? "已选 ${_selectedForDeletion.length} 项"
+                  : "机位管理"),
+              actions: _buildAppBarActions(context),
+            ),
       bottomNavigationBar: _manageMode
           ? SafeArea(
               child: Padding(
@@ -281,8 +291,22 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
                 _pasteImportAction,
           },
           child: ListView(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                12 +
+                    (widget.showAppBar
+                        ? 0
+                        : MediaQuery.paddingOf(context).top),
+                12,
+                12,
+              ),
               children: [
+                // 没有标题栏时，管理模式 / 分享导入入口挪到列表顶部右侧
+                if (!widget.showAppBar)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: _buildAppBarActions(context),
+                  ),
                 _buildNoPositionRow(),
                 _buildRootDropTarget(setState),
                 if (_service.positions.isEmpty && _service.groups.isEmpty)

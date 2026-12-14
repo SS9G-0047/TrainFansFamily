@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -31,6 +35,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.sqrt
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -42,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private val ttsChannel = "com.example.train_fans_family/tts"
     private val imageChannel = "com.example.train_fans_family/native_images"
     private val locationStreamChannel = "com.example.train_fans_family/location_stream"
+    private val motionStreamChannel = "com.example.train_fans_family/motion_stream"
     private val openFileChannel = "com.example.train_fans_family/open_file"
     private val apkInstallChannel = "com.example.train_fans_family/install_apk"
     private val takePhotoRequestCode = 8102
@@ -57,6 +63,13 @@ class MainActivity : FlutterActivity() {
     private var streamLocationListener: LocationListener? = null
     private var streamEventSink: EventChannel.EventSink? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // 加速度传感器流（用于行程速度异常点剔除）
+    private var streamSensorManager: SensorManager? = null
+    private var streamMotionListener: SensorEventListener? = null
+    private var motionEventSink: EventChannel.EventSink? = null
+    private val gravityVector = FloatArray(3)
+    private var gravityReady = false
 
     // 音频拼接播放队列
     private var audioQueue: MutableList<String> = mutableListOf()
@@ -91,6 +104,7 @@ class MainActivity : FlutterActivity() {
         setupTtsChannel(flutterEngine)
         setupImageChannel(flutterEngine)
         setupLocationStreamChannel(flutterEngine)
+        setupMotionStreamChannel(flutterEngine)
         setupOpenFileChannel(flutterEngine)
         setupApkInstallChannel(flutterEngine)
         // 冷启动：应用被「用其他应用打开」唤起
@@ -910,6 +924,94 @@ class MainActivity : FlutterActivity() {
 
     // endregion
 
+    // region 加速度传感器流
+
+    private fun setupMotionStreamChannel(flutterEngine: FlutterEngine) {
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, motionStreamChannel)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    motionEventSink = events
+                    startMotionUpdates()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopMotionUpdates()
+                    motionEventSink = null
+                }
+            })
+    }
+
+    /// 订阅加速度传感器，输出已扣除重力的加速度模值（m/s²）。
+    /// 优先使用线性加速度传感器；设备没有时用低通滤波估算重力后扣除。
+    private fun startMotionUpdates() {
+        stopMotionUpdates()
+        val manager = getSystemService(SENSOR_SERVICE) as? SensorManager ?: return
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+            ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            ?: return
+
+        streamSensorManager = manager
+        gravityReady = false
+        gravityVector.fill(0f)
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val x: Float
+                val y: Float
+                val z: Float
+                if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
+                    x = event.values[0]
+                    y = event.values[1]
+                    z = event.values[2]
+                } else {
+                    if (!gravityReady) {
+                        System.arraycopy(event.values, 0, gravityVector, 0, 3)
+                        gravityReady = true
+                    } else {
+                        for (i in 0..2) {
+                            gravityVector[i] += 0.8f * (event.values[i] - gravityVector[i])
+                        }
+                    }
+                    x = event.values[0] - gravityVector[0]
+                    y = event.values[1] - gravityVector[1]
+                    z = event.values[2] - gravityVector[2]
+                }
+                val magnitude = sqrt(
+                    (x * x + y * y + z * z).toDouble()
+                ).toFloat()
+                // 与位置流一致，使用系统当前时间，便于按时间区间对齐
+                val now = System.currentTimeMillis()
+                mainHandler.post {
+                    motionEventSink?.success(
+                        mapOf(
+                            "magnitude" to magnitude,
+                            "timestamp" to now
+                        )
+                    )
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+
+        streamMotionListener = listener
+        // 50ms（20Hz）采样，足以积分校验每秒一次的位置更新
+        manager.registerListener(listener, sensor, 50_000)
+    }
+
+    private fun stopMotionUpdates() {
+        streamMotionListener?.let { listener ->
+            try {
+                streamSensorManager?.unregisterListener(listener)
+            } catch (_: Exception) {}
+        }
+        streamMotionListener = null
+        streamSensorManager = null
+        gravityReady = false
+    }
+
+    // endregion
+
     // region Activity Result
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -976,8 +1078,10 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         stopSpeak()
         stopStreamLocationUpdates()
+        stopMotionUpdates()
         stopTripForeground()
         streamEventSink = null
+        motionEventSink = null
         super.onDestroy()
     }
 }
