@@ -260,11 +260,17 @@ class _TripPageState extends State<TripPage> {
         ),
       ),
       floatingActionButton: !isActive && _canStartTrip
-          ? FloatingActionButton.extended(
-              heroTag: 'trip_start',
-              onPressed: _showTripSettingsDialog,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text("开始行程"),
+          // 底部胶囊菜单浮在页面之上，按钮跟着抬高，别被它压住
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.paddingOf(context).bottom,
+              ),
+              child: FloatingActionButton.extended(
+                heroTag: 'trip_start',
+                onPressed: _showTripSettingsDialog,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text("开始行程"),
+              ),
             )
           : null,
     );
@@ -771,7 +777,8 @@ class _TripPageState extends State<TripPage> {
         // 定位/跟随按钮
         Positioned(
           right: 24,
-          bottom: 24,
+          // 底部胶囊菜单浮在页面之上，按钮抬到它上方
+          bottom: 24 + MediaQuery.paddingOf(context).bottom,
           child: Semantics(
             button: true,
             label: _autoFollow ? "已开启自动跟随，点击返回当前位置" : "返回当前位置",

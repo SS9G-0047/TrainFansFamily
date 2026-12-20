@@ -4,6 +4,7 @@ import '../services/account/account_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/lock_screen_overlay.dart';
 import '../services/tts_service.dart';
+import '../theme/a11y_color.dart';
 import '../widgets/a11y.dart';
 import '../widgets/status_snackbar.dart';
 import 'account_page.dart';
@@ -88,6 +89,33 @@ class _SettingPageState extends State<SettingPage> {
               await _settings.setFollowSystemTheme(value);
             },
           ),
+          ListTile(
+            leading: const Icon(Icons.palette_outlined),
+            title: const Text("应用主题色"),
+            subtitle: Text(
+              _settings.themeColor == null
+                  ? "统一调整应用整体配色（按钮、选中态等）· 默认（蓝色）"
+                  : "统一调整应用整体配色（按钮、选中态等）· 已自定义",
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: _settings.themeColor ?? _defaultButtonColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.outline,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.chevron_right),
+              ],
+            ),
+            onTap: _openButtonColorPicker,
+          ),
           const SizedBox(height: 8),
           A11ySectionHeader(
             title: "账号与数据",
@@ -163,4 +191,182 @@ class _SettingPageState extends State<SettingPage> {
       ),
     );
   }
+
+  Future<void> _openButtonColorPicker() async {
+    Color? selected = _settings.themeColor;
+    final result = await A11yModalDialog.show<_ButtonColorResult>(
+      context,
+      title: "应用主题色",
+      content: StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final current = selected ?? _defaultButtonColor;
+          final hsv = HSVColor.fromColor(current);
+
+          void update(HSVColor value) {
+            setDialogState(() {
+              selected = value.toColor();
+            });
+          }
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // 预览
+              Container(
+                height: 52,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: current,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  "主题预览",
+                  style: TextStyle(
+                    color: contrastOn(current),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text("预设颜色", style: Theme.of(dialogContext).textTheme.titleSmall),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  _buildColorOption(
+                    dialogContext,
+                    label: "默认",
+                    color: _defaultButtonColor,
+                    selected: selected == null,
+                    onTap: () => setDialogState(() => selected = null),
+                  ),
+                  for (final preset in _buttonColorPresets)
+                    _buildColorOption(
+                      dialogContext,
+                      label: preset.$1,
+                      color: preset.$2,
+                      selected: selected == preset.$2,
+                      onTap: () => setDialogState(() => selected = preset.$2),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text("自定义颜色", style: Theme.of(dialogContext).textTheme.titleSmall),
+              const SizedBox(height: 8),
+              Container(
+                height: 12,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  gradient: LinearGradient(
+                    colors: [
+                      for (var i = 0; i <= 6; i++)
+                        HSVColor.fromAHSV(1, i * 60.0, 1, 1).toColor(),
+                    ],
+                  ),
+                ),
+              ),
+              Slider(
+                value: hsv.hue,
+                max: 360,
+                label: "色相 ${hsv.hue.round()}°",
+                onChanged: (value) => update(hsv.withHue(value)),
+              ),
+              Text("饱和度 ${(hsv.saturation * 100).round()}%"),
+              Slider(
+                value: hsv.saturation,
+                label: "饱和度 ${(hsv.saturation * 100).round()}%",
+                activeColor: current,
+                onChanged: (value) => update(hsv.withSaturation(value)),
+              ),
+              Text("明度 ${(hsv.value * 100).round()}%"),
+              Slider(
+                value: hsv.value,
+                label: "明度 ${(hsv.value * 100).round()}%",
+                activeColor: current,
+                onChanged: (value) => update(hsv.withValue(value)),
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        TextButton(
+          onPressed: () =>
+              Navigator.pop(context, const _ButtonColorResult(null)),
+          child: const Text("恢复默认"),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text("取消"),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.pop(context, _ButtonColorResult(selected)),
+          child: const Text("确定"),
+        ),
+      ],
+    );
+    if (result == null) return;
+    await _settings.setThemeColor(result.color);
+  }
+
+  Widget _buildColorOption(
+    BuildContext context, {
+    required String label,
+    required Color color,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected
+                  ? Theme.of(context).colorScheme.onSurface
+                  : Theme.of(context).colorScheme.outlineVariant,
+              width: selected ? 3 : 1,
+            ),
+          ),
+          child: selected
+              ? Icon(Icons.check, size: 20, color: contrastOn(color))
+              : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// 默认主题色（与主题种子色一致）
+const Color _defaultButtonColor = Color(0xFF259DFF);
+
+/// 预设主题色
+const List<(String, Color)> _buttonColorPresets = [
+  ("靛蓝", Color(0xFF3F51B5)),
+  ("青色", Color(0xFF00897B)),
+  ("绿色", Color(0xFF2E7D32)),
+  ("橙色", Color(0xFFE65100)),
+  ("红色", Color(0xFFC62828)),
+  ("玫红", Color(0xFFD81B60)),
+  ("紫色", Color(0xFF7B1FA2)),
+  ("棕色", Color(0xFF6D4C41)),
+  ("蓝灰", Color(0xFF455A64)),
+];
+
+/// 颜色选择结果：color 为 null 表示恢复默认
+class _ButtonColorResult {
+  final Color? color;
+
+  const _ButtonColorResult(this.color);
 }

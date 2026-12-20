@@ -84,6 +84,7 @@
 //   请低频使用，勿用于商业场景。
 // ============================================================================
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -135,9 +136,16 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   /// 车组号、普速依赖联网数据源，不提供该选项。
   bool _offline = false;
 
-  /// 模糊站名：勾选后按「同城」扩展候选（北京 → 清河、北京北…），
-  /// 不勾选则只认完全命中的车站（北京就是北京，不会带出北京南）。
-  bool _fuzzyStation = false;
+  /// 模糊站名：默认勾选，按「城市」匹配车次（北京~上海 包含 北京南~上海虹桥），
+  /// 取消勾选则精确匹配站名（北京~上海只含经停北京站和上海站的车次）。
+  bool _fuzzyStation = true;
+
+  /// 离线包当天的车站（离线模式下用于站名联想与模糊匹配，不发起网络请求）。
+  /// 已加载过 12306 车站字典时会带上城市 / 拼音 / 电报码，联想规则与联网一致。
+  List<_Station> _offlineStations = const <_Station>[];
+
+  /// 离线车站列表的加载代次：切换日期时丢弃过期结果
+  int _offlineStationsGeneration = 0;
 
   late DateTime _date;
   final TextEditingController _fromCtrl = TextEditingController();
@@ -261,11 +269,15 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       lastDate: first.add(const Duration(days: 14)), // 预售期 15 天
       helpText: '选择乘车日期',
     );
-    if (picked != null) setState(() => _date = picked);
+    if (picked != null) {
+      setState(() => _date = picked);
+      if (_offline) unawaited(_loadOfflineStations());
+    }
   }
 
   void _setDateOffset(int days) {
     setState(() => _date = _today().add(Duration(days: days)));
+    if (_offline) unawaited(_loadOfflineStations());
   }
 
   Future<void> _search() async {
@@ -302,12 +314,24 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
           final from = _requireStation(_fromCtrl.text, '出发站');
           final to = _requireStation(_toCtrl.text, '到达站');
           if (from.code == to.code) throw Exception('出发站与到达站不能相同');
-          final list = await _api.queryByStationPair(
+          // 12306 余票接口本身就按「城市」返回：查 北京→上海 会同时给出
+          // 北京南→上海虹桥、北京→上海 等全部同城站对。
+          // 所以只发一次请求，模糊站名 = 原样展示；精确匹配 = 按实际到发站过滤。
+          var list = await _api.queryByStationPair(
             from.code,
             to.code,
             _date,
             forceRefresh: _forceRefresh,
           );
+          if (!_fuzzyStation) {
+            final fk = _normStation(from.name);
+            final tk = _normStation(to.name);
+            list = list
+                .where((r) =>
+                    _normStation(r.fromStation) == fk &&
+                    _normStation(r.toStation) == tk)
+                .toList();
+          }
           if (mounted) setState(() => _runs = list);
           break;
 
@@ -428,6 +452,13 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     return s;
   }
 
+  /// 同一车次命中多个站对时，保留耗时更短、其次发车更早的区间
+  bool _isBetterRun(_TrainRun a, _TrainRun b) {
+    final d = a.duration.compareTo(b.duration);
+    if (d != 0) return d < 0;
+    return a.departTime.compareTo(b.departTime) < 0;
+  }
+
   // ── 离线查询（本地加密时刻表）────────────────────────────────────────────
 
   /// 站-站 / 车次 / 车站支持离线查询，车组号与普速依赖联网数据源
@@ -508,6 +539,35 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     return service;
   }
 
+  Future<void> _loadOfflineStations() async {
+    final generation = ++_offlineStationsGeneration;
+    // 只是读本地缓存，不联网；拿到字典后离线也能按城市分组
+    await _api.loadStationsFromLocalCache();
+    List<String> names;
+    try {
+      names = await TimetableService.instance.stationsOf(_offlineDay);
+    } catch (_) {
+      names = const <String>[];
+    }
+    // 快速切换日期 / 关闭离线时，丢弃过期结果
+    if (!mounted || !_offline || generation != _offlineStationsGeneration) {
+      return;
+    }
+    // 字典已加载时补全城市 / 拼音 / 电报码，离线模糊候选与联网保持一致
+    final dict = <String, _Station>{
+      for (final s in _api.stations) s.name: s,
+    };
+    setState(() {
+      _offlineStations = names
+          .map(
+            (name) =>
+                dict[name] ??
+                _Station(name: name, code: '', pinyin: '', initials: ''),
+          )
+          .toList(growable: false);
+    });
+  }
+
   Future<void> _searchOffline() async {
     final service = await _prepareOffline();
     final day = _offlineDay;
@@ -515,47 +575,64 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     if (stationNames.isEmpty) {
       throw Exception(service.error ?? '本地离线时刻表没有 $day 的车站数据');
     }
+    // 模糊匹配依赖车站城市信息，确保本地车站表已就绪
+    if (_fuzzyStation && _offlineStations.isEmpty) {
+      await _loadOfflineStations();
+    }
 
     switch (_mode) {
       case _SearchMode.stationToStation:
         final from = _matchOfflineStation(stationNames, _fromCtrl.text, '出发站');
         final to = _matchOfflineStation(stationNames, _toCtrl.text, '到达站');
-        if (from == to) throw Exception('出发站与到达站不能相同');
-        final rows = await service.board(day, from);
-        final toKey = _normStation(to);
-        final runs = <_TrainRun>[];
-        for (final row in rows) {
-          final stops = row.train.stops;
-          var fromIdx = stops.indexWhere((s) => identical(s, row.stop));
-          if (fromIdx < 0) {
-            fromIdx = stops.indexWhere((s) => s.station == row.stop.station);
-          }
-          final toIdx =
-              stops.indexWhere((s) => _normStation(s.station) == toKey);
-          if (fromIdx < 0 || toIdx <= fromIdx) continue;
-          final a = stops[fromIdx];
-          final b = stops[toIdx];
-          final depMin = _stopClockMinutes(a, depart: true);
-          final arrMin = _stopClockMinutes(b, depart: false);
-          if (depMin < 0 || arrMin <= depMin) continue;
-          final depart = a.depart.isNotEmpty ? a.depart : a.arrive;
-          final arrive = b.arrive.isNotEmpty ? b.arrive : b.depart;
-          if (depart.isEmpty || arrive.isEmpty) continue;
-          final minutes = arrMin - depMin;
-          runs.add(_TrainRun(
-            trainCode: row.train.trainCode,
-            trainNo: row.train.trainNo,
-            fromStation: from,
-            toStation: to,
-            departTime: depart,
-            arriveTime: arrive,
-            duration: '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
-                '${(minutes % 60).toString().padLeft(2, '0')}',
-            date: _fmtCompact(_date),
-            seats: const <_Seat>[],
-          ));
+        if (_normStation(from) == _normStation(to)) {
+          throw Exception('出发站与到达站不能相同');
         }
-        runs.sort((a, b) => a.departTime.compareTo(b.departTime));
+        // 模糊站名 = 同城匹配：按本地字典的城市字段展开出发/到达车站
+        final fromNames = _expandOfflineCity(stationNames, from);
+        final toKeys =
+            _expandOfflineCity(stationNames, to).map(_normStation).toSet();
+        final byTrain = <String, _TrainRun>{};
+        for (final fromName in fromNames) {
+          final rows = await service.board(day, fromName);
+          for (final row in rows) {
+            final stops = row.train.stops;
+            var fromIdx = stops.indexWhere((s) => identical(s, row.stop));
+            if (fromIdx < 0) {
+              fromIdx = stops.indexWhere((s) => s.station == row.stop.station);
+            }
+            final toIdx = stops.indexWhere(
+              (s) => toKeys.contains(_normStation(s.station)),
+            );
+            if (fromIdx < 0 || toIdx <= fromIdx) continue;
+            final a = stops[fromIdx];
+            final b = stops[toIdx];
+            final depMin = _stopClockMinutes(a, depart: true);
+            final arrMin = _stopClockMinutes(b, depart: false);
+            if (depMin < 0 || arrMin <= depMin) continue;
+            final depart = a.depart.isNotEmpty ? a.depart : a.arrive;
+            final arrive = b.arrive.isNotEmpty ? b.arrive : b.depart;
+            if (depart.isEmpty || arrive.isEmpty) continue;
+            final minutes = arrMin - depMin;
+            final run = _TrainRun(
+              trainCode: row.train.trainCode,
+              trainNo: row.train.trainNo,
+              fromStation: a.station,
+              toStation: b.station,
+              departTime: depart,
+              arriveTime: arrive,
+              duration: '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
+                  '${(minutes % 60).toString().padLeft(2, '0')}',
+              date: _fmtCompact(_date),
+              seats: const <_Seat>[],
+            );
+            final old = byTrain[run.trainCode];
+            if (old == null || _isBetterRun(run, old)) {
+              byTrain[run.trainCode] = run;
+            }
+          }
+        }
+        final runs = byTrain.values.toList()
+          ..sort((a, b) => a.departTime.compareTo(b.departTime));
         if (mounted) setState(() => _runs = runs);
         break;
 
@@ -589,7 +666,41 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     for (final name in names) {
       if (_normStation(name) == key) return name;
     }
-    throw Exception('本地时刻表没有$label「${input.trim()}」，请检查站名');
+    if (!_fuzzyStation) {
+      throw Exception('本地时刻表没有$label「${input.trim()}」，请填写完整站名（如 北京 / 北京南）');
+    }
+    // 勾选模糊站名：已加载过 12306 车站字典时，按与联网一致的规则
+    // （站名 / 拼音 / 电报码）匹配，再映射回本地包里的同名车站。
+    final matched = _api.findStation(input);
+    if (matched != null) {
+      final target = _normStation(matched.name);
+      for (final name in names) {
+        if (_normStation(name) == target) return name;
+      }
+    }
+    // 字典未加载（本次运行没联网查过站）时，退化为本地包内的前缀 / 包含匹配
+    for (final name in names) {
+      if (_normStation(name).startsWith(key)) return name;
+    }
+    for (final name in names) {
+      if (_normStation(name).contains(key)) return name;
+    }
+    throw Exception('本地时刻表没有$label「${input.trim()}」，请从联想列表中选择');
+  }
+
+  /// 离线同城扩展：用本地缓存的车站字典城市字段，取本地包内同城全部车站。
+  /// 字典不可用时退化为只匹配当前车站（等同精确匹配）。
+  List<String> _expandOfflineCity(List<String> names, String chosen) {
+    if (!_fuzzyStation) return <String>[chosen];
+    final cityOf = <String, String>{
+      for (final s in _offlineStations) s.name: s.city,
+    };
+    final city = cityOf[chosen] ?? '';
+    if (city.isEmpty) return <String>[chosen];
+    final same = names.where((n) => cityOf[n] == city).toList();
+    if (same.isEmpty) return <String>[chosen];
+    if (!same.contains(chosen)) same.add(chosen);
+    return same;
   }
 
   int _stopClockMinutes(TimetableStop stop, {required bool depart}) {
@@ -727,36 +838,6 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     );
   }
 
-  Widget _buildFilterRow() {
-    // 横向可滚动：窄屏也不换行，和右侧查询按钮共用一行时不会被压扁
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          FilterChip(
-            label: const Text('只看高铁动车'),
-            labelStyle: const TextStyle(fontSize: 12),
-            visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            selected: _onlyHighSpeed,
-            onSelected: (v) => setState(() => _onlyHighSpeed = v),
-          ),
-          const SizedBox(width: 8),
-          // 离线时刻表没有余票数据，有票筛选在离线模式下恒为空，直接隐藏
-          if (!_offline)
-            FilterChip(
-              label: const Text('只看有票'),
-              labelStyle: const TextStyle(fontSize: 12),
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              selected: _onlyAvailable,
-              onSelected: (v) => setState(() => _onlyAvailable = v),
-            ),
-        ],
-      ),
-    );
-  }
-
   // ── 构建 ────────────────────────────────────────────────────────────────
 
   @override
@@ -774,7 +855,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         if (_mode != _SearchMode.emuNo && _mode != _SearchMode.ordinary)
           _buildDateRow(),
         _buildInputArea(),
-        if (_offlineSupported) _buildOfflineOption(),
+        _buildOptionPills(),
       ],
     );
     final searchButton = _buildSearchButton();
@@ -967,7 +1048,6 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       case _SearchMode.stationToStation:
         return Column(
           children: [
-            _fuzzyToggle(),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
               child: Row(
@@ -977,7 +1057,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
                     child: _StationInput(
                       controller: _fromCtrl,
                       hint: '出发站',
-                      stations: _api.stations,
+                      stations: _offline ? _offlineStations : _api.stations,
                       fuzzy: _fuzzyStation,
                       onFocus: _offline ? null : _ensureStationsLoaded,
                     ),
@@ -999,7 +1079,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
                     child: _StationInput(
                       controller: _toCtrl,
                       hint: '到达站',
-                      stations: _api.stations,
+                      stations: _offline ? _offlineStations : _api.stations,
                       fuzzy: _fuzzyStation,
                       onFocus: _offline ? null : _ensureStationsLoaded,
                     ),
@@ -1027,13 +1107,12 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       case _SearchMode.station:
         return Column(
           children: [
-            _fuzzyToggle(),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
               child: _StationInput(
                 controller: _fromCtrl,
                 hint: '车站，如 北京南 / 上海虹桥',
-                stations: _api.stations,
+                stations: _offline ? _offlineStations : _api.stations,
                 fuzzy: _fuzzyStation,
                 onFocus: _offline ? null : _ensureStationsLoaded,
               ),
@@ -1047,27 +1126,61 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     return const SizedBox.shrink();
   }
 
-  /// 「模糊站名」开关：站-站 / 车站两种查询共用；离线模式没有车站字典，不显示。
-  Widget _fuzzyToggle() {
-    if (_offline) return const SizedBox.shrink();
+  /// 输入框下方并排的药丸开关：模糊站名 / 离线查询 / 只看高铁动车 / 只看有票。
+  Widget _buildOptionPills() {
+    final showFuzzy =
+        _mode == _SearchMode.stationToStation || _mode == _SearchMode.station;
+    final showOffline = _offlineSupported;
+    final showFilters = _mode == _SearchMode.stationToStation;
+    if (!showFuzzy && !showOffline && !showFilters) {
+      return const SizedBox.shrink();
+    }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
         children: [
-          FilterChip(
-            label: const Text('模糊站名'),
-            tooltip: '勾选后按城市列出同城所有车站（北京 → 北京北、清河…）',
-            selected: _fuzzyStation,
-            visualDensity: VisualDensity.compact,
-            onSelected: (v) => setState(() => _fuzzyStation = v),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _fuzzyStation ? '同城所有车站' : '完全匹配站名',
-              style: Theme.of(context).textTheme.bodySmall,
+          if (showFuzzy)
+            FilterChip(
+              label: const Text('模糊站名'),
+              labelStyle: const TextStyle(fontSize: 12),
+              tooltip: '按城市匹配车次（北京~上海 包含 北京南~上海虹桥）；'
+                  '取消勾选则只保留与所填站名完全一致的车次',
+              selected: _fuzzyStation,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (v) => setState(() => _fuzzyStation = v),
             ),
-          ),
+          if (showOffline)
+            FilterChip(
+              label: const Text('离线查询'),
+              labelStyle: const TextStyle(fontSize: 12),
+              tooltip: '使用本地已下载的时刻表，全程不联网',
+              selected: _offline,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: _setOffline,
+            ),
+          if (showFilters)
+            FilterChip(
+              label: const Text('只看高铁动车'),
+              labelStyle: const TextStyle(fontSize: 12),
+              selected: _onlyHighSpeed,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (v) => setState(() => _onlyHighSpeed = v),
+            ),
+          // 离线时刻表没有余票数据，有票筛选在离线模式下恒为空，直接隐藏
+          if (showFilters && !_offline)
+            FilterChip(
+              label: const Text('只看有票'),
+              labelStyle: const TextStyle(fontSize: 12),
+              selected: _onlyAvailable,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (v) => setState(() => _onlyAvailable = v),
+            ),
         ],
       ),
     );
@@ -1231,40 +1344,12 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     );
   }
 
-  /// 站-站 / 车次 / 车站下方的「离线查询」勾选项
-  Widget _buildOfflineOption() {
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: InkWell(
-        onTap: () => _setOffline(!_offline),
-        borderRadius: BorderRadius.circular(8),
-        child: Row(
-          children: <Widget>[
-            Checkbox(
-              value: _offline,
-              onChanged: (value) => _setOffline(value ?? false),
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Text(
-                '离线查询（使用本地时刻表，不联网）',
-                style: TextStyle(fontSize: 13, color: cs.onSurface),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   /// 勾选离线查询：清掉旧结果；本地没有可用离线包时走下载提示
   Future<void> _setOffline(bool value) async {
     if (value == _offline) return;
     setState(() {
       _offline = value;
+      if (!value) _offlineStations = const <_Station>[];
       _runs = <_TrainRun>[];
       _detail = null;
       _stationTrains = <_StationTrain>[];
@@ -1287,7 +1372,10 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       await service.prepare();
       if (!mounted) return;
     }
-    if (service.ready) return;
+    if (service.ready) {
+      await _loadOfflineStations();
+      return;
+    }
     if (!service.hasDevice) {
       setState(() => _offline = false);
       StatusSnackbar.error(context, '离线时刻表尚未注册本设备，请联网启动应用完成注册');
@@ -1295,7 +1383,11 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     }
     // 本地没有可用的包：复用启动时的下载 / 更新提示
     await maybePromptTimetableUpdate(context);
-    if (!mounted || service.ready) return;
+    if (!mounted) return;
+    if (service.ready) {
+      await _loadOfflineStations();
+      return;
+    }
     setState(() => _offline = false);
     final reason = service.error ??
         (!service.hasDevice
@@ -1307,62 +1399,47 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   }
 
   Widget _buildSearchButton() {
-    final showFilter = _mode == _SearchMode.stationToStation;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 查询按钮排在最前并撑满整行剩余位置；筛选项最多占一半宽，
-          // 窄屏时在自身区域内横向滚动，不会把按钮压扁
-          final filterMax = constraints.maxWidth * 0.5;
-          return Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _loading ? null : _search,
-                  icon: _loading
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.search, size: 18),
-                  label: const Text('查询'),
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    minimumSize: const Size(0, 40),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    textStyle: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-              if (showFilter) ...[
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: filterMax),
-                  child: _buildFilterRow(),
-                ),
-              ],
-              const SizedBox(width: 4),
-              IconButton.filledTonal(
-                tooltip: '忽略缓存重新查询',
-                icon: const Icon(Icons.refresh, size: 18),
+      child: Row(
+        children: [
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: _loading ? null : _search,
+              icon: _loading
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.search, size: 18),
+              label: const Text('查询'),
+              style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                padding: EdgeInsets.zero,
-                onPressed: _loading
-                    ? null
-                    : () {
-                        _forceRefresh = true;
-                        _search();
-                      },
+                minimumSize: const Size(0, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                textStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ],
-          );
-        },
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton.filledTonal(
+            tooltip: '忽略缓存重新查询',
+            icon: const Icon(Icons.refresh, size: 18),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            padding: EdgeInsets.zero,
+            onPressed: _loading
+                ? null
+                : () {
+                    _forceRefresh = true;
+                    _search();
+                  },
+          ),
+        ],
       ),
     );
   }
@@ -1392,7 +1469,9 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
       ));
     }
 
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
 
     if (_error != null) {
       return _center(Column(
@@ -1450,7 +1529,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         }
         if (list.isEmpty) return _empty('当前筛选条件下没有车次');
         return ListView.separated(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + _bottomGap),
           itemCount: list.length,
           separatorBuilder: (_, _) => const SizedBox(height: 8),
           itemBuilder: (_, i) => _runCard(list[i]),
@@ -1465,7 +1544,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
         if (board != null) return _boardView(board);
         if (_stationTrains.isNotEmpty) {
           return ListView.separated(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + _bottomGap),
             itemCount: _stationTrains.length,
             separatorBuilder: (_, _) => const SizedBox(height: 6),
             itemBuilder: (_, i) => _stationTrainCard(_stationTrains[i]),
@@ -1480,6 +1559,11 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   }
 
   Widget _center(Widget child) => Center(child: child);
+
+  /// 底部避让：本页作为首页分栏时，底部胶囊菜单浮在内容之上，
+  /// Scaffold(extendBody) 会把菜单高度写进 MediaQuery.padding.bottom，
+  /// 结果列表把它补进 padding，最后一条才能完整滚出来。
+  double get _bottomGap => MediaQuery.paddingOf(context).bottom;
 
   Widget _empty(String text) {
     final cs = Theme.of(context).colorScheme;
@@ -1763,7 +1847,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
     final profiles = r.profiles;
 
     return ListView(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + _bottomGap),
       children: <Widget>[
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
@@ -1934,7 +2018,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   Widget _psCarListView(_CarPart r) {
     final cs = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
+      padding: EdgeInsets.fromLTRB(10, 10, 10, 16 + _bottomGap),
       children: <Widget>[
         _psListHeader(
           count: r.items.length,
@@ -1969,7 +2053,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
   Widget _psLocoListView(_LocoPart r) {
     final cs = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
+      padding: EdgeInsets.fromLTRB(10, 10, 10, 16 + _bottomGap),
       children: <Widget>[
         _psListHeader(
           count: r.items.length,
@@ -2141,7 +2225,7 @@ class _TrainSearchPageState extends State<TrainSearchPage> {
           ),
         Expanded(
           child: ListView.separated(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + _bottomGap),
             itemCount: items.length + 1,
             separatorBuilder: (_, _) => const SizedBox(height: 6),
             itemBuilder: (_, i) =>
@@ -2303,6 +2387,21 @@ class _StationInputState extends State<_StationInput> {
   List<_Station> _suggestions = <_Station>[];
   bool _showPanel = false;
 
+  /// 候选面板走 Overlay：它是「下拉菜单」，必须盖在下方按钮之上，
+  /// 而不是挤进输入框所在的 Column 里把按钮整体往下推。
+  final LayerLink _panelLink = LayerLink();
+  final OverlayPortalController _panelPortal = OverlayPortalController();
+
+  /// 展开 / 收起候选面板（同时同步 Overlay 的显示状态）
+  void _setPanel(bool show) {
+    setState(() => _showPanel = show);
+    if (show) {
+      _panelPortal.show();
+    } else {
+      _panelPortal.hide();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2336,7 +2435,7 @@ class _StationInputState extends State<_StationInput> {
     if (!mounted) return;
     Future<void>.delayed(const Duration(milliseconds: 120), () {
       if (mounted && !_focus.hasFocus && _showPanel) {
-        setState(() => _showPanel = false);
+        _setPanel(false);
       }
     });
   }
@@ -2384,18 +2483,13 @@ class _StationInputState extends State<_StationInput> {
   void _onChanged(String v) {
     final q = v.trim().toLowerCase();
     if (q.isEmpty) {
-      setState(() {
-        _suggestions = <_Station>[];
-        _showPanel = false;
-      });
+      _suggestions = <_Station>[];
+      _setPanel(false);
       return;
     }
     final upper = q.toUpperCase();
-    final res = _matchSuggestions(q, upper);
-    setState(() {
-      _suggestions = res;
-      _showPanel = res.isNotEmpty;
-    });
+    _suggestions = _matchSuggestions(q, upper);
+    _setPanel(_suggestions.isNotEmpty);
   }
 
   /// 候选列表：模糊站名按同城扩展，精确模式只认完全命中
@@ -2460,75 +2554,96 @@ class _StationInputState extends State<_StationInput> {
       text: s.name,
       selection: TextSelection.collapsed(offset: s.name.length),
     );
-    setState(() {
-      _suggestions = <_Station>[];
-      _showPanel = false;
-    });
+    _suggestions = <_Station>[];
+    _setPanel(false);
     _focus.unfocus();
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TextField(
-          controller: widget.controller,
-          focusNode: _focus,
-          textInputAction: TextInputAction.next,
-          onChanged: _onChanged,
-          onSubmitted: (_) => setState(() => _showPanel = false),
-          decoration: InputDecoration(
-            prefixIcon: const Icon(Icons.location_on_outlined),
-            hintText: widget.hint,
-            isDense: true,
-            border: const OutlineInputBorder(),
-          ),
-        ),
-        if (_showPanel)
-          Material(
-            elevation: 3,
-            borderRadius: BorderRadius.circular(6),
-            clipBehavior: Clip.antiAlias,
-            child: Container(
-              constraints: const BoxConstraints(maxHeight: 180),
-              decoration: BoxDecoration(
-                border: Border.all(color: cs.outlineVariant),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: ListView.builder(
-                padding: EdgeInsets.zero,
-                shrinkWrap: true,
-                itemCount: _suggestions.length,
-                itemBuilder: (_, i) {
-                  final s = _suggestions[i];
-                  // 模糊模式下带上所属城市，便于区分同名/相邻车站（清河 vs 清河城）
-                  final meta = <String>[
-                    if (widget.fuzzy && s.city.isNotEmpty) s.city,
-                    if (s.initials.isNotEmpty) s.initials.toUpperCase(),
-                  ].join(' · ');
-                  return ListTile(
-                    dense: true,
-                    title: Text(s.name),
-                    // 副标题标出是怎么匹配上的（输 BXP 时能看到就是电报码命中）
-                    subtitle: meta.isEmpty
-                        ? null
-                        : Text(
-                            meta,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                    trailing: Text(
-                      s.code,
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final panelWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width - 24;
+        return OverlayPortal(
+          controller: _panelPortal,
+          overlayChildBuilder: (context) => Align(
+            alignment: Alignment.topLeft,
+            child: CompositedTransformFollower(
+              link: _panelLink,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.bottomLeft,
+              followerAnchor: Alignment.topLeft,
+              offset: const Offset(0, 2),
+              child: SizedBox(
+                width: panelWidth,
+                child: Material(
+                  elevation: 3,
+                  borderRadius: BorderRadius.circular(6),
+                  clipBehavior: Clip.antiAlias,
+                  child: Container(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: cs.outlineVariant),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    onTap: () => _pick(s),
-                  );
-                },
+                    child: ListView.builder(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      itemCount: _suggestions.length,
+                      itemBuilder: (_, i) {
+                        final s = _suggestions[i];
+                        // 模糊模式下带上所属城市，便于区分同名/相邻车站（清河 vs 清河城）
+                        final meta = <String>[
+                          if (widget.fuzzy && s.city.isNotEmpty) s.city,
+                          if (s.initials.isNotEmpty) s.initials.toUpperCase(),
+                        ].join(' · ');
+                        return ListTile(
+                          dense: true,
+                          title: Text(s.name),
+                          // 副标题标出是怎么匹配上的（输 BXP 时能看到就是电报码命中）
+                          subtitle: meta.isEmpty
+                              ? null
+                              : Text(
+                                  meta,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                          trailing: Text(
+                            s.code,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey,
+                            ),
+                          ),
+                          onTap: () => _pick(s),
+                        );
+                      },
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-      ],
+          child: CompositedTransformTarget(
+            link: _panelLink,
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _focus,
+              textInputAction: TextInputAction.next,
+              onChanged: _onChanged,
+              onSubmitted: (_) => _setPanel(false),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.location_on_outlined),
+                hintText: widget.hint,
+                isDense: true,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -3559,17 +3674,23 @@ class _ModeSegment extends StatelessWidget {
 _TrainDetail _detailFromOffline(TimetableTrain train, DateTime date) {
   final code =
       train.trainCode.isNotEmpty ? train.trainCode : train.stationTrainCode;
+  final hasMileage = train.stops.any((s) => s.distance != null);
   return _TrainDetail(
     trainCode: code,
     trainNo: train.trainNo,
     date: date,
     startStation: train.fromStation,
     endStation: train.toStation,
+    mileageSource: hasMileage ? '离线时刻表' : '',
+    hasMileage: hasMileage,
+    plan: _planFromOffline(train),
     stops: <_Stop>[
       for (var i = 0; i < train.stops.length; i++)
         _Stop(
           index: i + 1,
           stationName: train.stops[i].station,
+          // 新格式包里带累计里程，直接用它，不必再联网抓
+          mileage: train.stops[i].distance,
           arriveTime: train.stops[i].arrive,
           departTime: train.stops[i].depart,
           // 服务端的 stopover_min 含跨日偏移（第二天的 20 分会变成 1460），
@@ -3580,4 +3701,51 @@ _TrainDetail _detailFromOffline(TimetableTrain train, DateTime date) {
         ),
     ],
   );
+}
+
+/// 离线包里的担当 / 配属 / 交路 / 开行规律 → 详情页展示模型
+_RunPlanInfo? _planFromOffline(TimetableTrain train) {
+  final legs = <String>[
+    for (final leg in train.diagram)
+      <String>[
+        if (leg.number.isNotEmpty) leg.number,
+        if (leg.from.isNotEmpty)
+          '${leg.from}${leg.fromTime.isEmpty ? '' : ' ${leg.fromTime}'}'
+              '→${leg.to}${leg.toTime.isEmpty ? '' : ' ${leg.toTime}'}',
+      ].join(' '),
+  ].where((e) => e.trim().isNotEmpty).toList();
+
+  final plan = _RunPlanInfo(
+    runner: train.runner,
+    carOwner: train.carOwner,
+    car: train.car,
+    reconnection: train.reconnection,
+    diagramType: train.diagramType,
+    diagramLegs: legs,
+    runRule: _runRuleText(train.runRule),
+  );
+  return plan.isEmpty ? null : plan;
+}
+
+/// 开行规律 → 一行中文说明
+String _runRuleText(TimetableRunRule? rule) {
+  if (rule == null) return '';
+  const names = <String>['一', '二', '三', '四', '五', '六', '日'];
+  final days = <String>[
+    for (var i = 0; i < 7; i++)
+      if (rule.weekdayMask & (1 << i) != 0) '周${names[i]}',
+  ];
+  String shortDate(String v) =>
+      v.length == 8 ? '${v.substring(4, 6)}-${v.substring(6, 8)}' : v;
+  final parts = <String>[
+    if (days.isNotEmpty)
+      days.length == 7 ? '每日开行' : days.join('、'),
+    if (rule.from.isNotEmpty && rule.to.isNotEmpty)
+      '${shortDate(rule.from)}~${shortDate(rule.to)}',
+    if (rule.add.isNotEmpty)
+      '加开 ${rule.add.map(shortDate).join('、')}',
+    if (rule.remove.isNotEmpty)
+      '停运 ${rule.remove.map(shortDate).join('、')}',
+  ];
+  return parts.join('　');
 }

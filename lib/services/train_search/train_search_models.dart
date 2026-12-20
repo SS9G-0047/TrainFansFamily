@@ -403,6 +403,41 @@ class _TrainConsist {
   }
 }
 
+/// 离线包自带的担当 / 配属 / 交路 / 开行规律（联网查询没有这些字段）
+class _RunPlanInfo {
+  /// 担当，如「上海客运段」
+  final String runner;
+  /// 配属，如「上海动车段」
+  final String carOwner;
+  /// 车种，如 CR400BF-S
+  final String car;
+  /// 是否重联
+  final bool reconnection;
+  /// 交路类型，如「直通」
+  final String diagramType;
+  /// 交路区间（已格式化）
+  final List<String> diagramLegs;
+  /// 开行规律（已格式化）
+  final String runRule;
+
+  const _RunPlanInfo({
+    this.runner = '',
+    this.carOwner = '',
+    this.car = '',
+    this.reconnection = false,
+    this.diagramType = '',
+    this.diagramLegs = const <String>[],
+    this.runRule = '',
+  });
+
+  bool get isEmpty =>
+      runner.isEmpty &&
+      carOwner.isEmpty &&
+      car.isEmpty &&
+      diagramLegs.isEmpty &&
+      runRule.isEmpty;
+}
+
 /// 车次详情
 class _TrainDetail {
   final String trainCode;
@@ -418,6 +453,8 @@ class _TrainDetail {
   final String mileageSource;
   /// 是否有里程数据
   final bool hasMileage;
+  /// 离线包自带的担当 / 交路 / 开行规律，联网查询为 null
+  final _RunPlanInfo? plan;
 
   const _TrainDetail({
     required this.trainCode,
@@ -429,6 +466,7 @@ class _TrainDetail {
     this.consists = const <_TrainConsist>[],
     this.mileageSource = '',
     this.hasMileage = false,
+    this.plan,
   });
 
   bool get isEmu {
@@ -444,6 +482,7 @@ class _TrainDetail {
     List<_TrainConsist>? consists,
     String? mileageSource,
     bool? hasMileage,
+    _RunPlanInfo? plan,
   }) {
     return _TrainDetail(
       trainCode: trainCode,
@@ -455,6 +494,7 @@ class _TrainDetail {
       consists: consists ?? this.consists,
       mileageSource: mileageSource ?? this.mileageSource,
       hasMileage: hasMileage ?? this.hasMileage,
+      plan: plan ?? this.plan,
     );
   }
 }

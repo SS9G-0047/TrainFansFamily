@@ -9,6 +9,7 @@ class AccountUser {
     required this.nickname,
     required this.status,
     required this.statusLabel,
+    this.isDeveloper = false,
     required this.createdAt,
     required this.lastLoginAt,
     required this.loginCount,
@@ -19,6 +20,10 @@ class AccountUser {
   final String nickname;
   final String status;
   final String statusLabel;
+
+  /// 官网后台授予的开发者权限（用于时间快进等调试能力）。
+  final bool isDeveloper;
+
   final String createdAt;
   final String lastLoginAt;
   final int loginCount;
@@ -39,6 +44,7 @@ class AccountUser {
       nickname: json['nickname']?.toString() ?? '',
       status: json['status']?.toString() ?? 'active',
       statusLabel: json['status_label']?.toString() ?? '正常',
+      isDeveloper: json['is_developer'] == true,
       createdAt: json['created_at']?.toString() ?? '',
       lastLoginAt: json['last_login_at']?.toString() ?? '',
       loginCount: (json['login_count'] as num?)?.toInt() ?? 0,
@@ -51,6 +57,7 @@ class AccountUser {
     'nickname': nickname,
     'status': status,
     'status_label': statusLabel,
+    'is_developer': isDeveloper,
     'created_at': createdAt,
     'last_login_at': lastLoginAt,
     'login_count': loginCount,

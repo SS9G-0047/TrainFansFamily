@@ -3,6 +3,9 @@ import java.io.FileInputStream
 
 plugins {
     id("com.android.application")
+    // AGP 9 的 builtInKotlin 在本项目关掉了（见 gradle.properties），
+    // 所以仍要显式应用 Kotlin 插件，下面的 kotlin {} 才有效
+    id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -19,7 +22,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.railfantown.trainfansfamily"
+        // 沿用旧包名：覆盖安装时能直接继承旧版的私有数据（设置 / 机位 / 行程 / 离线包）
+        applicationId = "com.example.train_fans_family"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24 // GeckoView 需要 API 24+

@@ -1,8 +1,8 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../utils/secure_store.dart';
 import 'ticket_12306_service.dart';
 
 /// 本机保存的 12306 账号密码，用于下次登录时自动填入。
@@ -25,7 +25,6 @@ class Ticket12306SavedAccount {
 abstract final class Ticket12306AuthSettings {
   static const _credentialsKey = 'ticket_12306.credentials';
   static const _accountKey = 'ticket_12306.account';
-  static const _secureStorage = FlutterSecureStorage();
 
   static Future<Ticket12306Credentials?> load() async {
     final preferences = await SharedPreferences.getInstance();
@@ -53,7 +52,7 @@ abstract final class Ticket12306AuthSettings {
 
   static Future<Ticket12306SavedAccount?> loadAccount() async {
     try {
-      final raw = await _secureStorage.read(key: _accountKey);
+      final raw = await SecureStore.read(_accountKey);
       if (raw == null || raw.trim().isEmpty) return null;
       final map = jsonDecode(raw);
       if (map is! Map) return null;
@@ -76,9 +75,9 @@ abstract final class Ticket12306AuthSettings {
     required bool savePassword,
   }) async {
     try {
-      await _secureStorage.write(
-        key: _accountKey,
-        value: jsonEncode({
+      await SecureStore.write(
+        _accountKey,
+        jsonEncode({
           'username': username.trim(),
           'password': savePassword ? password : '',
           'savePassword': savePassword,
@@ -91,7 +90,7 @@ abstract final class Ticket12306AuthSettings {
 
   static Future<void> clearAccount() async {
     try {
-      await _secureStorage.delete(key: _accountKey);
+      await SecureStore.delete(_accountKey);
     } catch (_) {
       // 忽略
     }

@@ -564,6 +564,39 @@ Widget _lateBadge(BuildContext context, _LateInfo? late) {
   );
 }
 
+/// 离线时刻表自带的担当 / 配属 / 交路 / 开行规律
+Widget _runPlanSection(BuildContext context, _RunPlanInfo p) {
+  final cs = Theme.of(context).colorScheme;
+  final first = <String>[
+    if (p.runner.isNotEmpty) '担当 ${p.runner}',
+    if (p.carOwner.isNotEmpty) '配属 ${p.carOwner}',
+  ];
+  final second = <String>[
+    if (p.car.isNotEmpty) '车种 ${p.car}${p.reconnection ? '（重联）' : ''}',
+    if (p.diagramType.isNotEmpty) '交路 ${p.diagramType}',
+  ];
+  final lines = <String>[
+    if (first.isNotEmpty) first.join('　'),
+    if (second.isNotEmpty) second.join('　'),
+    for (final leg in p.diagramLegs.take(3)) '运行 $leg',
+    if (p.runRule.isNotEmpty) '开行 ${p.runRule}',
+  ];
+  if (lines.isEmpty) return const SizedBox.shrink();
+  return Padding(
+    padding: const EdgeInsets.only(top: 2),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (final line in lines)
+          Text(
+            line,
+            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+          ),
+      ],
+    ),
+  );
+}
+
 /// 详情页脚注：说明里程 / 担当 / 正晚点各自的数据来源（两个详情页共用）
 Widget _trainDetailFooter(
   BuildContext context,
@@ -571,7 +604,12 @@ Widget _trainDetailFooter(
   bool offline = false,
 }) {
   final parts = offline
-      ? const <String>['数据来源 本地离线时刻表（不含里程 / 担当 / 正晚点）']
+      ? <String>[
+          '数据来源 本地离线时刻表',
+          d.hasMileage ? '里程 ${d.mileageSource}' : '里程 暂无数据',
+          if (d.plan != null && d.plan!.runner.isNotEmpty)
+            '担当 ${d.plan!.runner}',
+        ]
       : _onlineDetailSourceParts(d);
   return Container(
     width: double.infinity,
@@ -661,7 +699,10 @@ Widget _buildTrainDetailBody(
               style: const TextStyle(fontSize: 13, color: Colors.grey),
             ),
             const SizedBox(height: 4),
-            _ConsistSection(detail: d, onPickEmu: onPickEmu),
+            // 离线包已带担当信息时不再叠一行「担当车组 暂无数据」
+            if (d.consists.isNotEmpty || d.plan == null)
+              _ConsistSection(detail: d, onPickEmu: onPickEmu),
+            if (d.plan != null) _runPlanSection(context, d.plan!),
           ],
         ),
       ),

@@ -5,13 +5,42 @@ import 'package:flutter/material.dart';
 import 'a11y_color.dart';
 
 /// 构建 WCAG 2.1 AAA 合格的 ThemeData。
-ThemeData buildAccessibleTheme(ColorScheme baseScheme, AAAStatusColors status) {
+/// [buttonColor] 为自定义主题色（按钮用它的原色，其余配色由它以种子色生成），
+/// null 时使用主题主色。
+ThemeData buildAccessibleTheme(
+  ColorScheme baseScheme,
+  AAAStatusColors status, {
+  Color? buttonColor,
+}) {
   final scheme = baseScheme;
   final isDark = scheme.brightness == Brightness.dark;
 
   final focusColor = scheme.primary;
   final highlightColor = scheme.primary.withValues(alpha: 0.12);
   final disabledColor = scheme.onSurface.withValues(alpha: 0.38);
+
+  final buttonBase = buttonColor ?? scheme.primary;
+
+  // 纯文字/描边按钮没有填充底色，若自定义色在背景上对比度不足，
+  // 向黑/白方向调整到满足正文对比度，避免出现看不清的按钮文字。
+  Color readableOnSurface(Color color) {
+    if (contrastRatio(color, scheme.surface) >= ContrastLevel.aa.threshold) {
+      return color;
+    }
+    final target = scheme.surface.computeLuminance() > 0.5
+        ? Colors.black
+        : Colors.white;
+    for (var t = 0.1; t <= 1.0; t += 0.05) {
+      final mixed = Color.lerp(color, target, t)!;
+      if (contrastRatio(mixed, scheme.surface) >=
+          ContrastLevel.aa.threshold) {
+        return mixed;
+      }
+    }
+    return target;
+  }
+
+  final buttonForeground = readableOnSurface(buttonBase);
 
   // —— TextTheme ——
   TextTheme styleTheme(TextTheme raw) {
@@ -83,7 +112,7 @@ ThemeData buildAccessibleTheme(ColorScheme baseScheme, AAAStatusColors status) {
       }),
       side: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.focused)) {
-          return BorderSide(color: scheme.primary, width: 2);
+          return BorderSide(color: normalFg, width: 2);
         }
         return null;
       }),
@@ -110,16 +139,20 @@ ThemeData buildAccessibleTheme(ColorScheme baseScheme, AAAStatusColors status) {
     snackBarTheme: snackBarTheme,
     inputDecorationTheme: inputDecorationTheme,
 
-    filledButtonTheme: FilledButtonThemeData(style: buttonStyle()),
+    filledButtonTheme: FilledButtonThemeData(style: buttonStyle(bg: buttonBase)),
     outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(
       minimumSize: const Size(48, 48),
-      foregroundColor: scheme.primary,
-      side: BorderSide(color: scheme.primary),
+      foregroundColor: buttonForeground,
+      side: BorderSide(color: buttonForeground),
     )),
     textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(
       minimumSize: const Size(48, 48),
-      foregroundColor: scheme.primary,
+      foregroundColor: buttonForeground,
     )),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: buttonBase,
+      foregroundColor: contrastOn(buttonBase),
+    ),
 
     cardTheme: CardThemeData(
       elevation: 1,

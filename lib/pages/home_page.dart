@@ -11,6 +11,7 @@ import '../services/timetable/timetable_update_prompt.dart';
 import '../services/trip_service.dart';
 import '../services/update_service.dart';
 import '../theme/responsive_text.dart';
+import '../utils/ohos.dart';
 import '../widgets/a11y.dart';
 import '../widgets/announcement_dialog.dart';
 import '../widgets/update_dialog.dart';
@@ -284,8 +285,13 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   Widget build(BuildContext context) {
     // 键盘弹出时由内层页面自己压缩；外层若跟着缩放，内容会被挤两次
+    //
+    // extendBody: 让分栏页面铺到屏幕底部，胶囊菜单浮在内容之上，而不是占掉
+    // 一条独立的高度。此时 Scaffold 会把底部安全区 + 胶囊高度的值写进
+    // body 的 MediaQuery.padding.bottom，各页面据此给滚动内容留出避让空间。
     return Scaffold(
       resizeToAvoidBottomInset: false,
+      extendBody: true,
       body: IndexedStack(
         index: _tabs.indexOf(_tab),
         sizing: StackFit.expand,
@@ -384,7 +390,8 @@ class _MyHomePageState extends State<MyHomePage> {
     final showWarning =
         _settings.homeWarningEnabled &&
         defaultTargetPlatform != TargetPlatform.windows;
-    final showBleEntry = defaultTargetPlatform != TargetPlatform.windows;
+    final showBleEntry = defaultTargetPlatform != TargetPlatform.windows &&
+        supportsBleWarning;
     return Scaffold(
       body: SafeArea(
         top: true,

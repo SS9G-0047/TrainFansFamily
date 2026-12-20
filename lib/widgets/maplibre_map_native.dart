@@ -10,14 +10,42 @@ import 'package:maplibre_gl/maplibre_gl.dart' as mgl;
 
 import 'maplibre_map.dart';
 import 'maplibre_map_mobile.dart' as webview;
+import '../utils/ohos.dart';
 
 /// Android / iOS 使用 maplibre_gl 原生渲染；其他桌面平台继续走 WebView 实现。
+/// 鸿蒙（Flutter-OH）暂无 maplibre_gl / WebView 适配，先给占位提示。
 State<MapLibreMapWidget> createMapLibreState() {
+  if (!supportsMap) {
+    return _UnsupportedMapState();
+  }
   if (defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS) {
     return _MapLibreNativeState();
   }
   return webview.createMapLibreState();
+}
+
+/// 鸿蒙首版没有可用的地图渲染实现
+class _UnsupportedMapState extends State<MapLibreMapWidget> {
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: const Color(0xFFe5e5e5),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '鸿蒙版暂不支持地图显示，请在 Android / iOS 端查看',
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 const String _markersSource = 'tfm-markers-src';
@@ -768,6 +796,7 @@ class _MapLibreNativeState extends State<MapLibreMapWidget> {
     _labelsHidden = false;
     _refreshTrainLabels();
     widget.onPositionChanged?.call(_lastMoveWasGesture);
+    _lastMoveWasGesture = false;
   }
 
   Future<void> _onMapClick(
@@ -877,7 +906,11 @@ class _MapLibreNativeState extends State<MapLibreMapWidget> {
         return Stack(
           children: [
             Positioned.fill(
-              child: mgl.MapLibreMap(
+              child: Listener(
+                // maplibre_gl 0.27.x 没有 onCameraMoveStarted(reason)，
+                // 用指针事件近似判断「本次移动是否来自用户手势」
+                onPointerMove: (_) => _lastMoveWasGesture = true,
+                child: mgl.MapLibreMap(
                 styleString: styleJson,
                 initialCameraPosition: mgl.CameraPosition(
                   target: mgl.LatLng(
@@ -894,17 +927,13 @@ class _MapLibreNativeState extends State<MapLibreMapWidget> {
                 tiltGesturesEnabled: false,
                 compassEnabled: false,
                 logoEnabled: false,
-                attributionEnabled: false,
                 trackCameraPosition: true,
                 onMapCreated: _onMapCreated,
                 onStyleLoadedCallback: _onStyleLoaded,
                 onMapClick: _onMapClick,
-                onCameraMoveStarted: (reason) {
-                  _lastMoveWasGesture =
-                      reason == mgl.CameraMoveReason.gesture;
-                },
                 onCameraMove: _onCameraMove,
                 onCameraIdle: _onCameraIdle,
+                ),
               ),
             ),
             if (!_labelsHidden)

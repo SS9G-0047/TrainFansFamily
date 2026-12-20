@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:train_fans_family/widgets/maplibre_map.dart';
 
 import '../models/camera_position.dart';
+import '../services/account/account_service.dart';
 import '../services/camera_position_service.dart';
 import '../services/native_location_service.dart';
 import '../services/train_position_service.dart';
@@ -38,6 +39,7 @@ enum _RailwayScheme {
 
 class _RailwayMapPageState extends State<RailwayMapPage> {
   final CameraPositionService _cameraService = CameraPositionService.instance;
+  final AccountService _accountService = AccountService.instance;
   final MapLibreController _mapController = MapLibreController();
 
   static const LatLng _initialCenter = LatLng(39.9042, 116.4074);
@@ -73,6 +75,15 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   String? _trainDate;
   List<TrainPosition> _trains = const [];
 
+  /// 「时间快进」：列车时间轴相对真实时间的偏移，仅运营商账号可设置。
+  /// 普通账号只看当天，且不显示入口。
+  Duration _trainTimeShift = Duration.zero;
+  DateTime? _fastForwardTarget;
+  bool _isDeveloper = AccountService.instance.isDeveloper;
+
+  /// 列车使用的当前时刻（快进后 = 真实时间 + 偏移）。
+  DateTime get _trainClock => DateTime.now().add(_trainTimeShift);
+
   /// 平滑移动：每次轮询拿到「当前位置 + 未来帧」后拼成一条时间轴，
   /// 由独立小定时器按真实时间在时间轴上取点，保证两次轮询之间连续移动。
   List<TrainPosition> _displayTrains = const [];
@@ -103,6 +114,20 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   bool _trainPanelMinimized = false;
   List<MapPolyline> _routePolylines = const [];
 
+  /// 车次定位：按车次号查询位置，定位后该车驶出屏幕也会继续跟随
+  String? _locatedCode;
+
+  /// 跟随车次的发车日期（uid 里的日期段）。/api/position/at 的 t 以发车日期
+  /// 00:00 起算，跨零点会大于 1440，所以必须单独记住，不能只用车次号。
+  String? _locatedDepDate;
+
+  /// 最近一次「跟随」程序化移动视野的时刻，用来和用户手动拖动区分
+  DateTime? _lastFollowMoveAt;
+
+  /// 车次定位弹窗的输入控制器。弹窗退场动画期间仍会读它，
+  /// 所以不能在弹窗关闭后立即 dispose，这里复用同一个实例。
+  final TextEditingController _locateCodeController = TextEditingController();
+
   // 车站搜索（暂未启用）
   // final TextEditingController _searchController = TextEditingController();
   // List<RailwayStation> _searchResults = [];
@@ -116,6 +141,11 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
 
     _cameraService.addListener(_onCameraServiceChanged);
     _cameraService.load();
+    _accountService.addListener(_onAccountChanged);
+    if (_accountService.hasSession) {
+      // 拉一次账号信息，让后台刚授予/取消的开发者权限立即生效
+      _accountService.refresh(silent: true);
+    }
 
     final gcj02Center = wgs84ToGcj02(
       _initialCenter.latitude,
@@ -143,6 +173,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   @override
   void dispose() {
     _cameraService.removeListener(_onCameraServiceChanged);
+    _accountService.removeListener(_onAccountChanged);
     _lifecycleListener?.dispose();
     _trainRefreshTimer?.cancel();
     _trainDebounce?.cancel();
@@ -184,7 +215,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   /// 位置没有变化（停站/已到达预测末端）时不再触发 setState。
   void _tickTrainSmooth() {
     if (!mounted || !_showTrains || _trains.isEmpty) return;
-    final now = DateTime.now();
+    final now = _trainClock;
     final list = <TrainPosition>[];
     var changed = false;
     for (var i = 0; i < _trains.length; i++) {
@@ -223,6 +254,32 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     }
     if (!changed) return;
     setState(() => _displayTrains = list);
+    // 跟随：视野中心始终对着跟随中的车次
+    _followLocatedTrain(list);
+  }
+
+  /// 跟随中的车次：把视野中心移到它的当前位置（与 100ms 平滑移动同频）
+  void _followLocatedTrain(List<TrainPosition> list) {
+    final code = _locatedCode;
+    if (code == null) return;
+    for (final train in list) {
+      if (train.code != code) continue;
+      final center = _mapController.center;
+      if ((center.latitude - train.lat).abs() < 1e-5 &&
+          (center.longitude - train.lon).abs() < 1e-5) {
+        return;
+      }
+      _lastFollowMoveAt = DateTime.now();
+      _mapController.move(LatLng(train.lat, train.lon), _mapController.zoom);
+      return;
+    }
+  }
+
+  /// 这次视野变化是否由「跟随」的程序化移动触发
+  bool _isFollowCamMove() {
+    final at = _lastFollowMoveAt;
+    return at != null &&
+        DateTime.now().difference(at) < const Duration(milliseconds: 600);
   }
 
   /// 把「当前位置 + 未来帧」拼成一条以发起请求时刻为原点的时间轴。
@@ -246,6 +303,26 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   void _onCameraServiceChanged() {
     if (!mounted) return;
     setState(_syncMarkers);
+  }
+
+  /// 账号变化：非运营商账号（含退出登录）立即取消时间快进，回到当天。
+  void _onAccountChanged() {
+    if (!mounted) return;
+    final isDeveloper = _accountService.isDeveloper;
+    final changed = isDeveloper != _isDeveloper;
+    _isDeveloper = isDeveloper;
+    if (!isDeveloper &&
+        (_trainTimeShift != Duration.zero || _fastForwardTarget != null)) {
+      setState(() {
+        _trainTimeShift = Duration.zero;
+        _fastForwardTarget = null;
+        _trainDate = null;
+        _trainCorrections.clear();
+      });
+      if (_showTrains) _refreshTrains();
+      return;
+    }
+    if (changed) setState(() {});
   }
 
   void _syncMarkers() {
@@ -294,19 +371,25 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
           ? AppBar(title: const Text('铁路地图浏览'))
           : null,
       floatingActionButton: _selectedTrainUid == null
-          ? FloatingActionButton.extended(
-              onPressed: _locate,
-              icon: _isLocating
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.my_location),
-              label: ResponsiveText(_isLocating ? '定位中' : '定位'),
+          // 底部胶囊菜单浮在地图之上，按钮跟着抬高，别被它压住
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.paddingOf(context).bottom,
+              ),
+              child: FloatingActionButton.extended(
+                onPressed: _locate,
+                icon: _isLocating
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.my_location),
+                label: ResponsiveText(_isLocating ? '定位中' : '定位'),
+              ),
             )
           : null,
       body: Stack(
@@ -349,66 +432,92 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
         padding: const EdgeInsets.all(8),
         child: SizedBox(
           width: 190,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              A11ySwitchListTile(
-                value: _showCameraPositions,
-                title: '显示机位',
-                onChanged: (value) {
-                  setState(() {
-                    _showCameraPositions = value;
-                    _syncMarkers();
-                  });
-                },
-              ),
-              A11ySwitchListTile(
-                value: _showMyLocation,
-                title: '显示位置',
-                onChanged: (value) async {
-                  if (!value) {
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                A11ySwitchListTile(
+                  value: _showCameraPositions,
+                  title: '显示机位',
+                  onChanged: (value) {
                     setState(() {
-                      _showMyLocation = false;
+                      _showCameraPositions = value;
                       _syncMarkers();
                     });
-                    return;
-                  }
+                  },
+                ),
+                A11ySwitchListTile(
+                  value: _showMyLocation,
+                  title: '显示位置',
+                  onChanged: (value) async {
+                    if (!value) {
+                      setState(() {
+                        _showMyLocation = false;
+                        _syncMarkers();
+                      });
+                      return;
+                    }
 
-                  await _updateMyLocation(moveToLocation: false);
-                },
-              ),
-              A11ySwitchListTile(
-                value: _showTrains,
-                title: '显示列车',
-                subtitle: _trainStatus,
-                onChanged: (value) async {
-                  await _setShowTrains(value);
-                },
-              ),
-              const Divider(height: 8),
-              PopupMenuButton<_RailwayScheme>(
-                initialValue: _railwayScheme,
-                tooltip: '线网配色',
-                onSelected: _setRailwayScheme,
-                itemBuilder: (context) => [
-                  for (final scheme in _RailwayScheme.values)
-                    PopupMenuItem(
-                      value: scheme,
-                      child: Text(scheme.label),
-                    ),
-                ],
-                child: ListTile(
+                    await _updateMyLocation(moveToLocation: false);
+                  },
+                ),
+                A11ySwitchListTile(
+                  value: _showTrains,
+                  title: '显示列车',
+                  subtitle: _trainStatus,
+                  onChanged: (value) async {
+                    await _setShowTrains(value);
+                  },
+                ),
+                ListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   horizontalTitleGap: 8,
                   minLeadingWidth: 20,
-                  leading: const Icon(Icons.palette_outlined, size: 20),
-                  title: const Text('线网配色'),
-                  subtitle: Text(_railwayScheme.label),
-                  trailing: const Icon(Icons.arrow_drop_down),
+                  leading: const Icon(Icons.train, size: 20),
+                  title: const Text('车次定位'),
+                  subtitle: Text(_locatedCode ?? '输入车次号'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openTrainLocatePanel,
                 ),
-              ),
-            ],
+                if (_isDeveloper)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    horizontalTitleGap: 8,
+                    minLeadingWidth: 20,
+                    leading: const Icon(Icons.fast_forward, size: 20),
+                    title: const Text('时间快进'),
+                    subtitle: Text(
+                      _fastForwardTarget == null
+                          ? '实时'
+                          : _formatDateTime(_fastForwardTarget!),
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openFastForwardPanel,
+                  ),
+                const Divider(height: 8),
+                PopupMenuButton<_RailwayScheme>(
+                  initialValue: _railwayScheme,
+                  tooltip: '线网配色',
+                  onSelected: _setRailwayScheme,
+                  itemBuilder: (context) => [
+                    for (final scheme in _RailwayScheme.values)
+                      PopupMenuItem(value: scheme, child: Text(scheme.label)),
+                  ],
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    horizontalTitleGap: 8,
+                    minLeadingWidth: 20,
+                    leading: const Icon(Icons.palette_outlined, size: 20),
+                    title: const Text('线网配色'),
+                    subtitle: Text(_railwayScheme.label),
+                    trailing: const Icon(Icons.arrow_drop_down),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -427,10 +536,12 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       return const [];
     }
     final theme = Theme.of(context);
+    // 底部胶囊菜单浮在地图之上，图例抬到它上方
+    final bottomGap = MediaQuery.paddingOf(context).bottom;
     return [
       Positioned(
         left: 12,
-        bottom: 12,
+        bottom: 12 + bottomGap,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 200),
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -612,6 +723,16 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     if ((zoom - _zoom).abs() > 0.01) {
       setState(() => _zoom = zoom);
     }
+    if (_locatedCode != null) {
+      // 跟随期间视野由程序驱动，只有用户手动拖动才退出跟随
+      if (!_isFollowCamMove()) {
+        setState(() {
+          _locatedCode = null;
+          _locatedDepDate = null;
+        });
+      }
+      return;
+    }
     _scheduleTrainRefresh();
   }
 
@@ -637,6 +758,8 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
         _selectedTrainCode = null;
         _trainPanelMinimized = false;
         _routePolylines = const [];
+        _locatedCode = null;
+        _locatedDepDate = null;
       });
       return;
     }
@@ -689,7 +812,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
 
       // 以「发起请求的时刻」作为预测时间轴原点：接口返回的是该时刻的
       // 位置，响应慢时这段延迟会由未来帧自然补上，不会把标注拉回过去。
-      final requestedAt = DateTime.now();
+      final requestedAt = _trainClock;
       // 精确到毫秒：t 是定位时间轴的原点，秒级截断会让服务端取样时间
       // 与本地时间轴错开最多 1 秒，表现为标注周期性前后抖动。
       final t = requestedAt.hour * 60 +
@@ -716,10 +839,42 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
 
       if (!mounted || !_showTrains) return;
 
+      // 定位中的车次不在当前视野的框选结果里时，单独按车次号取位置，
+      // 这样列车驶出屏幕后仍能继续跟随。
+      var trains = frame.trains;
+      String? locatedGone;
+      final locatedCode = _locatedCode;
+      if (locatedCode != null &&
+          !trains.any((train) => train.code == locatedCode)) {
+        try {
+          // 跟随查询按「发车日期」算 t，跨零点的车次才不会在凌晨查不到
+          final locatedDep = _locatedDepDate ?? date;
+          final located = await TrainPositionService.fetchAt(
+            date: locatedDep,
+            code: locatedCode,
+            t: _depMinutes(requestedAt, locatedDep),
+          );
+          if (!mounted || !_showTrains) return;
+          if (located == null) {
+            locatedGone = locatedCode;
+          } else {
+            trains = [...trains, located];
+          }
+        } catch (_) {
+          // 网络抖动时沿用上一轮该车的位置，避免跟随标记闪烁
+          for (final train in _displayTrains) {
+            if (train.code == locatedCode) {
+              trains = [...trains, train];
+              break;
+            }
+          }
+        }
+      }
+
       // 时间轴原点取发起请求的时刻，响应延迟由未来帧补上；
       // 若新时间轴算出的当前位置与屏幕上的位置有明显差异（预测误差、
       // 请求变慢等），用一段短偏移量平滑收敛，避免忽前忽后的跳动。
-      final receivedAt = DateTime.now();
+      final receivedAt = _trainClock;
       final previous = <String, LatLng>{
         for (final train in _displayTrains)
           train.uid: LatLng(train.lat, train.lon),
@@ -727,7 +882,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       final tracks = <String, _TrainTrack>{};
       final corrections = <String, _TrainCorrection>{};
       final display = <TrainPosition>[];
-      for (final train in frame.trains) {
+      for (final train in trains) {
         final track = _buildTrainTrack(train, requestedAt);
         tracks[train.uid] = track;
         final point = track.positionAt(receivedAt);
@@ -770,7 +925,17 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
         ..addAll(corrections);
 
       setState(() {
-        _trains = frame.trains;
+        if (locatedGone != null) {
+          _locatedCode = null;
+          _locatedDepDate = null;
+          if (_selectedTrainCode == locatedGone) {
+            _selectedTrainUid = null;
+            _selectedTrainCode = null;
+            _trainPanelMinimized = false;
+            _routePolylines = const [];
+          }
+        }
+        _trains = trains;
         _displayTrains = display;
         _trainStatus = null;
         // 错误保留几秒再让位给车数，避免一闪而过看不清
@@ -779,9 +944,12 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
             errorAt != null &&
             DateTime.now().difference(errorAt) < const Duration(seconds: 6);
         if (!keepError) {
+          final follow = _locatedCode == null ? '' : ' · 跟随 $_locatedCode';
           _setTrainMessage(
-            frame.total == 0 ? '屏幕内暂无列车' : '屏幕内 ${frame.total} 趟车',
-            isError: false,
+            locatedGone != null
+                ? '$locatedGone 此时未运行'
+                : '${frame.total == 0 ? '屏幕内暂无列车' : '屏幕内 ${frame.total} 趟车'}$follow',
+            isError: locatedGone != null,
           );
         }
       });
@@ -806,17 +974,246 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   }
 
   Future<void> _ensureTrainDate() async {
-    if (_trainDate != null) return;
+    final isDeveloper = _accountService.isDeveloper;
+    final now = isDeveloper ? _trainClock : DateTime.now();
+    final date = _dateKey(now);
+    if (_trainDate == date) return;
+
     final dates = await TrainPositionService.fetchDates();
     if (dates.isEmpty) {
       throw const TrainPositionException('暂无列车位置数据');
     }
 
-    final now = DateTime.now();
-    final today = '${now.year.toString().padLeft(4, '0')}'
-        '${now.month.toString().padLeft(2, '0')}'
-        '${now.day.toString().padLeft(2, '0')}';
-    _trainDate = dates.contains(today) ? today : dates.first;
+    if (!isDeveloper) {
+      // 普通账号只允许看当天，不再回退到最新仿真日期
+      if (!dates.contains(date)) {
+        throw const TrainPositionException('今日暂无列车位置数据');
+      }
+      _trainDate = date;
+      return;
+    }
+
+    if (dates.contains(date)) {
+      _trainDate = date;
+      return;
+    }
+    // 运营商账号未快进时，当天没有产出就沿用最新仿真日期
+    if (_fastForwardTarget == null) {
+      _trainDate = dates.first;
+      return;
+    }
+    throw TrainPositionException('${_formatDateTime(now)} 暂无列车位置数据');
+  }
+
+  String _dateKey(DateTime value) => '${value.year.toString().padLeft(4, '0')}'
+      '${value.month.toString().padLeft(2, '0')}'
+      '${value.day.toString().padLeft(2, '0')}';
+
+  DateTime _parseDateKey(String key) => DateTime(
+        int.parse(key.substring(0, 4)),
+        int.parse(key.substring(4, 6)),
+        int.parse(key.substring(6, 8)),
+      );
+
+  String _formatDateTime(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-'
+      '${value.month.toString().padLeft(2, '0')}-'
+      '${value.day.toString().padLeft(2, '0')} '
+      '${value.hour.toString().padLeft(2, '0')}:'
+      '${value.minute.toString().padLeft(2, '0')}';
+
+  String _displayDateKey(String key) => key.length == 8
+      ? '${key.substring(0, 4)}-${key.substring(4, 6)}-${key.substring(6)}'
+      : key;
+
+  /// 从发车日期（yyyymmdd）00:00 起到 [at] 的分钟数。
+  ///
+  /// 接口 /api/position/at、/train 的时间都是以「发车日期 00:00」为原点，
+  /// 跨零点车次会大于 1440（例如 01:30 查昨天 23:50 发车的车 → 1530）。
+  double _depMinutes(DateTime at, String dep) {
+    return at.difference(_parseDateKey(dep)).inMilliseconds / 60000.0;
+  }
+
+  /// 从 uid（`车次#发车日期#...`）里取发车日期
+  String? _depDateFromUid(String uid) {
+    final parts = uid.split('#');
+    if (parts.length < 2) return null;
+    final date = parts[1];
+    return date.length == 8 ? date : null;
+  }
+
+  String _formatMinutes(int minutes) {
+    final value = minutes.clamp(0, 1439).toInt();
+    return '${(value ~/ 60).toString().padLeft(2, '0')}:'
+        '${(value % 60).toString().padLeft(2, '0')}';
+  }
+
+  /// 运营商账号专用：选择仿真日期 + 时间点，把列车时间轴快进到该时刻。
+  Future<void> _openFastForwardPanel() async {
+    if (!_accountService.isDeveloper) return;
+
+    List<String> dates;
+    try {
+      dates = await TrainPositionService.fetchDates();
+    } catch (error) {
+      if (!mounted) return;
+      _setTrainMessage(
+        error is TrainPositionException ? error.message : '仿真日期加载失败',
+        isError: true,
+      );
+      return;
+    }
+    if (!mounted) return;
+    if (dates.isEmpty) {
+      _setTrainMessage('暂无仿真日期', isError: true);
+      return;
+    }
+
+    final base = _fastForwardTarget ?? _trainClock;
+    var selectedDate = _dateKey(base);
+    if (!dates.contains(selectedDate)) selectedDate = dates.first;
+    var selectedMinute = ((base.hour * 60 + base.minute) ~/ 5) * 5;
+
+    final choice = await A11yModalDialog.show<_FastForwardChoice>(
+      context,
+      title: '时间快进',
+      content: StatefulBuilder(
+        builder: (dialogContext, setLocal) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '仅运营商账号可用。选择仿真日期与时间点后，列车位置会从该时刻起按实时推进。',
+                style: Theme.of(dialogContext).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: '仿真日期',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: selectedDate,
+                    isExpanded: true,
+                    isDense: true,
+                    items: [
+                      for (final date in dates)
+                        DropdownMenuItem(
+                          value: date,
+                          child: Text(_displayDateKey(date)),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setLocal(() => selectedDate = value);
+                    },
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  avatar: const Icon(Icons.update, size: 16),
+                  label: Text('最新仿真 · ${_displayDateKey(dates.first)}'),
+                  onPressed: () {
+                    setLocal(() => selectedDate = dates.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                '时间点  ${_formatMinutes(selectedMinute)}',
+                style: Theme.of(dialogContext).textTheme.titleSmall,
+              ),
+              Slider(
+                value: selectedMinute.toDouble(),
+                min: 0,
+                max: 1435,
+                divisions: 287,
+                label: _formatMinutes(selectedMinute),
+                onChanged: (value) {
+                  setLocal(() => selectedMinute = (value ~/ 5) * 5);
+                },
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final preset in const [0, 360, 720, 1080, 1320])
+                    ActionChip(
+                      label: Text(_formatMinutes(preset)),
+                      onPressed: () {
+                        setLocal(() => selectedMinute = preset);
+                      },
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () =>
+              Navigator.pop(context, const _FastForwardChoice.reset()),
+          child: const Text('回到实时'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final year = int.parse(selectedDate.substring(0, 4));
+            final month = int.parse(selectedDate.substring(4, 6));
+            final day = int.parse(selectedDate.substring(6, 8));
+            Navigator.pop(
+              context,
+              _FastForwardChoice(
+                DateTime(
+                  year,
+                  month,
+                  day,
+                ).add(Duration(minutes: selectedMinute)),
+              ),
+            );
+          },
+          child: const Text('确定'),
+        ),
+      ],
+    );
+
+    if (choice == null || !mounted) return;
+    if (choice.reset) {
+      _resetFastForward();
+    } else if (choice.target != null) {
+      _applyFastForward(choice.target!);
+    }
+  }
+
+  void _applyFastForward(DateTime target) {
+    _closeTrainPanel();
+    setState(() {
+      _trainTimeShift = target.difference(DateTime.now());
+      _fastForwardTarget = target;
+      _trainDate = null;
+      _trainCorrections.clear();
+    });
+    if (_showTrains) _refreshTrains();
+  }
+
+  void _resetFastForward() {
+    if (_trainTimeShift == Duration.zero && _fastForwardTarget == null) return;
+    _closeTrainPanel();
+    setState(() {
+      _trainTimeShift = Duration.zero;
+      _fastForwardTarget = null;
+      _trainDate = null;
+      _trainCorrections.clear();
+    });
+    if (_showTrains) _refreshTrains();
   }
 
   List<MapTrainMarker> get _trainMarkers {
@@ -915,6 +1312,219 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     _openTrainPanel(uid);
   }
 
+  /// 车次定位面板：输入车次号 + 发车日期后，按当前列车时间取该车位置。
+  ///
+  /// /api/position/at 的 date 是「发车日期」，t 从发车日期 00:00 起算
+  /// （跨零点会大于 1440），所以发车日期必须由用户指定，默认当日。
+  Future<void> _openTrainLocatePanel() async {
+    final base = _trainClock;
+    final today = _dateKey(DateTime.now());
+
+    List<String> dates;
+    try {
+      dates = await TrainPositionService.fetchDates();
+    } catch (_) {
+      dates = const [];
+    }
+    if (!mounted) return;
+
+    final options = <String>[
+      if (!dates.contains(today)) today,
+      ...dates,
+    ];
+    // 日历可选范围：后端有数据的最早 ~ 最晚日期
+    final sorted = [...options]..sort();
+    final firstDay = _parseDateKey(sorted.first);
+    final lastDay = _parseDateKey(sorted.last);
+    var selectedDate = _trainDate != null && options.contains(_trainDate)
+        ? _trainDate!
+        : today;
+    _locateCodeController.text = _locatedCode ?? _selectedTrainCode ?? '';
+
+    final result = await A11yModalDialog.show<({String code, String date})>(
+      context,
+      title: '车次定位',
+      content: StatefulBuilder(
+        builder: (dialogContext, setLocal) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '按 ${_formatDateTime(base)} 的位置定位；发车日期默认当日，'
+                '跨零点的车次请选它实际的发车日期。定位后视野中心会一直跟着该车，'
+                '拖动地图即退出跟随。',
+                style: Theme.of(dialogContext).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              A11yTextField(
+                label: '车次号',
+                controller: _locateCodeController,
+                hintText: '例如 G1、D301',
+                onChanged: (_) {},
+              ),
+              const SizedBox(height: 12),
+              InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () async {
+                  final picked = await showDatePicker(
+                    context: dialogContext,
+                    initialDate: _parseDateKey(selectedDate),
+                    firstDate: firstDay,
+                    lastDate: lastDay,
+                    helpText: '选择发车日期',
+                    // 只有后端有数据的日期可选
+                    selectableDayPredicate: (day) =>
+                        options.contains(_dateKey(day)),
+                  );
+                  if (picked == null) return;
+                  final key = _dateKey(picked);
+                  if (options.contains(key)) {
+                    setLocal(() => selectedDate = key);
+                  }
+                },
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: '发车日期',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    suffixIcon: Icon(Icons.calendar_today, size: 18),
+                  ),
+                  child: Text(
+                    selectedDate == today
+                        ? '${_displayDateKey(selectedDate)}（当日）'
+                        : _displayDateKey(selectedDate),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        if (_locatedCode != null)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, (code: '', date: selectedDate)),
+            child: const Text('取消跟随'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            (code: _locateCodeController.text, date: selectedDate),
+          ),
+          child: const Text('定位'),
+        ),
+      ],
+    );
+
+    if (result == null || !mounted) return;
+    final code = result.code.trim().toUpperCase();
+    if (code.isEmpty) {
+      _clearLocatedTrain();
+      return;
+    }
+    await _locateTrain(code, depDate: result.date);
+  }
+
+  /// 按车次号 + 发车日期定位并持续跟随（/api/position/at）。
+  Future<void> _locateTrain(String code, {String? depDate}) async {
+    if (!_showTrains) {
+      await _setShowTrains(true);
+      if (!mounted) return;
+    }
+
+    try {
+      // 缩放级别过低时常规刷新不会去取日期，这里单独确保一次
+      await _ensureTrainDate();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _setTrainMessage(
+          error is TrainPositionException ? error.message : '列车位置加载失败',
+          isError: true,
+        );
+      });
+      return;
+    }
+
+    final mapDate = _trainDate;
+    if (mapDate == null) {
+      setState(() => _setTrainMessage('今日暂无列车位置数据', isError: true));
+      return;
+    }
+
+    final now = _trainClock;
+    // 发车日期由用户给（默认当日）；t 以发车日期 00:00 起算，跨零点会大于 1440
+    final dep = depDate ?? mapDate;
+    final t = _depMinutes(now, dep);
+
+    setState(() => _setTrainMessage('正在定位 $code…'));
+
+    try {
+      final train = await TrainPositionService.fetchAt(
+        date: dep,
+        code: code,
+        t: t,
+      );
+      if (!mounted) return;
+      if (train == null) {
+        setState(() {
+          _setTrainMessage(
+            '$code ${_displayDateKey(dep)} 发车，'
+            '在 ${_formatDateTime(now)} 未运行',
+            isError: true,
+          );
+        });
+        return;
+      }
+
+      setState(() {
+        _locatedCode = train.code;
+        _locatedDepDate = _depDateFromUid(train.uid) ?? dep;
+        _selectedTrainUid = train.uid;
+        _selectedTrainCode = train.code;
+        _trainPanelMinimized = false;
+        _routePolylines = const [];
+      });
+
+      final zoom = _mapController.zoom;
+      _lastFollowMoveAt = DateTime.now();
+      _mapController.move(LatLng(train.lat, train.lon), zoom < 12 ? 12 : zoom);
+
+      await _refreshTrains();
+      await _loadSelectedRoute(train.uid);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _setTrainMessage(
+          error is TrainPositionException ? error.message : '车次定位失败',
+          isError: true,
+        );
+      });
+    }
+  }
+
+  void _clearLocatedTrain() {
+    final code = _locatedCode;
+    if (code == null) return;
+    setState(() {
+      _locatedCode = null;
+      _locatedDepDate = null;
+      if (_selectedTrainCode == code) {
+        _selectedTrainUid = null;
+        _selectedTrainCode = null;
+        _trainPanelMinimized = false;
+        _routePolylines = const [];
+      }
+    });
+    if (_showTrains) _refreshTrains();
+  }
+
   Future<void> _openTrainPanel(String uid) async {
     final date = _trainDate;
     if (date == null) return;
@@ -929,14 +1539,29 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
     if (code.isEmpty) return;
 
     setState(() {
+      // 点击车次即视为跟随该车，驶出屏幕后仍由 /at 继续取位置
+      _locatedCode = code;
+      _locatedDepDate = _depDateFromUid(uid) ?? date;
       _selectedTrainUid = uid;
       _selectedTrainCode = code;
       _trainPanelMinimized = false;
       _routePolylines = const [];
     });
 
+    await _loadSelectedRoute(uid);
+  }
+
+  /// 拉取选中车次的整趟轨迹并画成艳绿色线
+  Future<void> _loadSelectedRoute(String uid) async {
+    final date = _trainDate;
+    if (date == null) return;
+
     try {
-      final route = await TrainPositionService.fetchRoute(date: date, uid: uid);
+      // uid 里带发车日期，按它查轨迹（跨零点车次与日历日不同）
+      final route = await TrainPositionService.fetchRoute(
+        date: _depDateFromUid(uid) ?? date,
+        uid: uid,
+      );
       if (!mounted || _selectedTrainUid != uid) return;
       if (route.polyline.length < 2) return;
 
@@ -963,6 +1588,8 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
   void _closeTrainPanel() {
     if (_selectedTrainUid == null && _routePolylines.isEmpty) return;
     setState(() {
+      _locatedCode = null;
+      _locatedDepDate = null;
       _selectedTrainUid = null;
       _selectedTrainCode = null;
       _trainPanelMinimized = false;
@@ -979,7 +1606,7 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       return [
         Positioned(
           right: 16,
-          bottom: 16,
+          bottom: 16 + MediaQuery.paddingOf(context).bottom,
           child: FloatingActionButton.small(
             heroTag: null,
             tooltip: '关闭',
@@ -997,11 +1624,12 @@ class _RailwayMapPageState extends State<RailwayMapPage> {
       Positioned(
         left: 12,
         right: 12,
-        bottom: 12,
+        bottom: 12 + MediaQuery.paddingOf(context).bottom,
         height: height,
         child: TrainPositionPanel(
-          key: ValueKey(uid),
-          date: date,
+          // 面板按发车日期展示（跨零点车次的发车日期可能不是当前日期）
+          key: ValueKey('$uid-${_locatedDepDate ?? date}'),
+          date: _locatedDepDate ?? date,
           uid: uid,
           code: _selectedTrainCode ?? '',
           onMinimize: () => setState(() => _trainPanelMinimized = true),
@@ -1267,4 +1895,16 @@ class _TrainCorrection {
     if (elapsed >= total) return 0;
     return 1 - elapsed / total;
   }
+}
+
+/// 「时间快进」面板的返回值：target 为 null 表示回到实时。
+class _FastForwardChoice {
+  const _FastForwardChoice(this.target) : reset = false;
+
+  const _FastForwardChoice.reset()
+      : target = null,
+        reset = true;
+
+  final DateTime? target;
+  final bool reset;
 }

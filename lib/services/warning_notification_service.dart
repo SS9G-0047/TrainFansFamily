@@ -5,6 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/ble_warning_message.dart';
+import '../utils/ohos.dart';
 import 'app_settings_service.dart';
 import 'tts_service.dart';
 
@@ -27,6 +28,11 @@ class WarningNotificationService {
 
   Future<void> initialize() async {
     if (_initialized) return;
+    // 鸿蒙首版没有 flutter_local_notifications 实现，直接跳过初始化
+    if (!supportsLocalNotifications) {
+      _initialized = true;
+      return;
+    }
 
     const android = AndroidInitializationSettings('@mipmap/ic_launcher');
     const darwin = DarwinInitializationSettings(
@@ -50,6 +56,7 @@ class WarningNotificationService {
     BleWarningMessage message, {
     bool playSound = true,
   }) async {
+    if (!supportsLocalNotifications) return;
     await initialize();
 
     // 来车预警范围内时震动提醒（不受语音播报开关影响）
@@ -118,6 +125,7 @@ class WarningNotificationService {
   }
 
   Future<void> showStatus(String statusText) async {
+    if (!supportsLocalNotifications) return;
     await initialize();
     // 状态变化（连接、断开、心跳超时等）时停止语音朗读。
     unawaited(_tts.stopSpeak());

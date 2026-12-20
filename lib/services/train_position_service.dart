@@ -418,6 +418,31 @@ class TrainPositionService {
     return TrainPositionDetail.fromJson(train);
   }
 
+  /// 按「始发日期 + 车次号 + 时刻」直接取位置，不需要 uid。
+  ///
+  /// 车次存在但 [t] 不在其运行窗口内时接口返回 found=false，这里返回 null；
+  /// 车次不存在 / 参数错误由接口返回错误信息，抛出 [TrainPositionException]。
+  static Future<TrainPosition?> fetchAt({
+    required String date,
+    required String code,
+    required double t,
+    int frames = 5,
+    double frameStep = 2,
+  }) async {
+    final body = await _getJson('/at', {
+      'date': date,
+      'code': code,
+      't': t.toStringAsFixed(4),
+      'v': '1',
+      'frames': '$frames',
+      'frame_step': '$frameStep',
+    });
+
+    final raw = body['position'];
+    if (body['found'] != true || raw is! Map<String, dynamic>) return null;
+    return TrainPosition.fromJson(raw);
+  }
+
   /// 整趟车运行轨迹
   static Future<TrainRoute> fetchRoute({
     required String date,

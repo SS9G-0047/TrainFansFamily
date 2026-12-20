@@ -8,7 +8,7 @@
 PRODUCT_NAME = train_fans_family
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.railfantown.trainfansfamily
+PRODUCT_BUNDLE_IDENTIFIER = com.railfantown.railfantown
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 京局京段SS9G-0047. All rights reserved.

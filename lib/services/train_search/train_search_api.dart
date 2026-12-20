@@ -20,6 +20,9 @@ class _RailwayApi {
   final Map<String, String> _nameToCode = <String, String>{};
   bool _stationsLoaded = false;
 
+  /// 当前字典来自本地缓存，联网时应再刷新一次
+  bool _stationsFromLocalCache = false;
+
   /// 大屏分页风格探测结果：探明一次后全局复用，避免每换一个站都重探一遍
   _BoardPageStyle? _boardStyleLocked;
   final Set<_BoardPageStyle> _boardStyleDead = <_BoardPageStyle>{};
@@ -157,7 +160,10 @@ class _RailwayApi {
   // ── 车站字典 ────────────────────────────────────────────────────────────
 
   Future<List<_Station>> loadStations({bool force = false}) async {
-    if (_stationsLoaded && !force) return _stations;
+    // 本地缓存恢复的字典允许联网时再刷一次，避免新车站永远缺失
+    if (_stationsLoaded && !force && !_stationsFromLocalCache) {
+      return _stations;
+    }
 
     final cached = force
         ? null
@@ -169,6 +175,7 @@ class _RailwayApi {
         _nameToCode[s.name] = s.code;
       }
       _stationsLoaded = true;
+      _stationsFromLocalCache = false;
       return _stations;
     }
 
@@ -209,7 +216,62 @@ class _RailwayApi {
     _JsonCache.instance.set('stationDict', list);
     _stations = list;
     _stationsLoaded = true;
+    _stationsFromLocalCache = false;
+    unawaited(_persistStations(list));
     return list;
+  }
+
+  /// 车站字典本地缓存键：离线查询用它做同城分组（全程不联网）
+  static const String _kStationCacheKey = 'train_station_dict_v1';
+
+  Future<void> _persistStations(List<_Station> list) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final rows = <List<String>>[
+        for (final s in list) <String>[s.name, s.code, s.pinyin, s.initials, s.city],
+      ];
+      await sp.setString(_kStationCacheKey, jsonEncode(rows));
+    } catch (_) {
+      // 缓存失败不影响联网查询
+    }
+  }
+
+  /// 从本地缓存恢复车站字典（纯本地读取，不发起网络请求）。
+  /// 离线查询勾选模糊站名时，用它判断哪些车站属于同一城市。
+  Future<bool> loadStationsFromLocalCache() async {
+    if (_stationsLoaded && _stations.isNotEmpty) return true;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_kStationCacheKey);
+      if (raw == null || raw.isEmpty) return false;
+      final data = jsonDecode(raw);
+      if (data is! List) return false;
+      final list = <_Station>[];
+      for (final row in data) {
+        if (row is! List || row.length < 5) continue;
+        final name = row[0].toString();
+        final code = row[1].toString();
+        if (name.isEmpty || code.isEmpty) continue;
+        list.add(
+          _Station(
+            name: name,
+            code: code,
+            pinyin: row[2].toString(),
+            initials: row[3].toString(),
+            city: row[4].toString(),
+          ),
+        );
+        _codeToName[code] = name;
+        _nameToCode[name] = code;
+      }
+      if (list.isEmpty) return false;
+      _stations = list;
+      _stationsLoaded = true;
+      _stationsFromLocalCache = true;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 站名 / 电报码 / 拼音 / 首字母 → 车站

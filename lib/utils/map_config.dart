@@ -22,7 +22,8 @@ class MapAttribution extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Positioned(
-      bottom: 4,
+      // 底部胶囊菜单浮在地图之上，版权信息抬到它上方
+      bottom: 4 + MediaQuery.paddingOf(context).bottom,
       right: 4,
       child: IgnorePointer(
         child: Container(

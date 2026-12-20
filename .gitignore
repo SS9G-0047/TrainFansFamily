@@ -46,6 +46,13 @@ app.*.map.json
 /android/build/report/problems
 /android/app/key
 
+# HarmonyOS / Flutter-OH
+/ohos/build/
+/ohos/oh_modules/
+/ohos/.hvigor/
+/ohos/local.properties
+/ohos/.cxx/
+
 
 #TRAE
 .trae-html-share-packages/

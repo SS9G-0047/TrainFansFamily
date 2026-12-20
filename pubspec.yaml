@@ -18,7 +18,8 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # of the product and file versions while build-number is used as the build suffix.
 version: 1.0.1+6
 environment:
-  sdk: ^3.12.2
+  # Flutter-OH 3.41.9 自带 Dart 3.11.x；同时兼容官方 Flutter 3.44（Dart 3.12）
+  sdk: ^3.11.0
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -55,9 +56,26 @@ dependencies:
   share_plus: ^13.0.0
   file_picker: ^13.4.0
   pasteboard: ^0.3.0
-  maplibre_gl: ^0.28.1
+  # 固定 0.27.1：0.28.x 要求 Dart >=3.12，Flutter-OH 3.41.9 自带 Dart 3.11.5
+  maplibre_gl: 0.27.1
   cryptography: ^2.9.0
   flutter_secure_storage: ^11.2.0
+
+  # ── 鸿蒙（ohos）平台实现 ──────────────────────────────────────────────
+  # 官方/社区插件包本身不含 ohos 实现，需显式引入下述适配包，
+  # 否则在鸿蒙上会抛 MissingPluginException。其他平台会自动忽略。
+  shared_preferences_ohos: ^2.2.0
+  path_provider_ohos: ^2.2.1
+  url_launcher_ohos: ^6.3.0
+  package_info_plus_ohos: ^0.0.7
+  file_picker_ohos: ^1.0.1
+  share_plus_ohos: ^1.0.0
+  permission_handler_ohos: ^0.0.8
+
+# file_picker_ohos 依赖的 win32 版本过旧（^4.1.3），与 package_info_plus 需要的
+# win32 ^6.0.1 冲突；该 win32 仅在 Windows 桌面实现里用到，鸿蒙/移动端不受影响。
+dependency_overrides:
+  win32: ^6.0.1
 
 dev_dependencies:
   flutter_test:
@@ -145,7 +163,7 @@ flutter_launcher_icons:
 msix_config:
   display_name: 车迷驿
   publisher_display_name: SS9G-0047
-  identity_name: com.railfantown.trainfansfamily
+  identity_name: com.railfantown.railfantown
   # publisher: CN=00000000-0000-0000-0000-000000000000  # TODO: 上架时取消注释并换成 Store 的 Publisher
   # 四段式，第四段必须为 0（Store 硬性要求）；由 tool/set_version.py 按「主.次.构建号.0」自动同步
   msix_version: 1.0.5.0

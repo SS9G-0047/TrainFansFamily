@@ -548,18 +548,42 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun handleImagePermission(result: MethodChannel.Result) {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+    /// 请求相册读取权限时要申请的权限列表。
+    /// Android 14+ 同时申请 READ_MEDIA_VISUAL_USER_SELECTED，用户选「部分照片」时才算授权成功。
+    private fun imagePermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        )
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    /// 是否已能读取相册。
+    /// Android 14+ 用户只选「部分照片」时只有 READ_MEDIA_VISUAL_USER_SELECTED 被授予，
+    /// 这时 READ_MEDIA_IMAGES 仍是 denied，但相册是可读的，不能判成无权限。
+    private fun hasImageReadPermission(): Boolean {
+        fun granted(permission: String) =
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                granted(Manifest.permission.READ_MEDIA_IMAGES) ||
+                    granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                granted(Manifest.permission.READ_MEDIA_IMAGES)
+            else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+    }
+
+    private fun handleImagePermission(result: MethodChannel.Result) {
+        if (hasImageReadPermission()) {
             result.success(true)
             return
         }
         pendingImagePermissionResult = result
-        ActivityCompat.requestPermissions(this, arrayOf(permission), imagePermissionRequestCode)
+        ActivityCompat.requestPermissions(this, imagePermissions(), imagePermissionRequestCode)
     }
 
     private fun handleCameraPermission(result: MethodChannel.Result) {
@@ -1029,8 +1053,8 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             imagePermissionRequestCode -> {
-                val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-                pendingImagePermissionResult?.success(granted)
+                // 用实际权限状态判断，兼容 Android 14+ 「部分照片」授权
+                pendingImagePermissionResult?.success(hasImageReadPermission())
                 pendingImagePermissionResult = null
             }
             cameraPermissionRequestCode -> {

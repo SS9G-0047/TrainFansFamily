@@ -298,7 +298,7 @@ class _CameraPositionPageState extends State<CameraPositionPage> {
                         ? 0
                         : MediaQuery.paddingOf(context).top),
                 12,
-                12,
+                12 + MediaQuery.paddingOf(context).bottom,
               ),
               children: [
                 // 没有标题栏时，管理模式 / 分享导入入口挪到列表顶部右侧

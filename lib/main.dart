@@ -118,13 +118,15 @@ class MyApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: settings,
       builder: (context, child) {
-        // 基础 ColorScheme
+        // 应用主题色：用户在设置里选定的颜色作为种子色，未设置时用默认蓝
+        final themeColor = settings.themeColor;
+        final seedColor = themeColor ?? const Color.fromARGB(255, 37, 157, 255);
         final lightScheme = ColorScheme.fromSeed(
-          seedColor: const Color.fromARGB(255, 37, 157, 255),
+          seedColor: seedColor,
           brightness: Brightness.light,
         );
         final darkScheme = ColorScheme.fromSeed(
-          seedColor: const Color.fromARGB(255, 37, 157, 255),
+          seedColor: seedColor,
           brightness: Brightness.dark,
         );
 
@@ -133,8 +135,16 @@ class MyApp extends StatelessWidget {
         final darkStatus = AAAStatusColors(darkScheme);
 
         // AAA 合格主题
-        final lightTheme = buildAccessibleTheme(lightScheme, lightStatus);
-        final darkTheme = buildAccessibleTheme(darkScheme, darkStatus);
+        final lightTheme = buildAccessibleTheme(
+          lightScheme,
+          lightStatus,
+          buttonColor: themeColor,
+        );
+        final darkTheme = buildAccessibleTheme(
+          darkScheme,
+          darkStatus,
+          buttonColor: themeColor,
+        );
 
         return MaterialApp(
           title: '车迷驿',

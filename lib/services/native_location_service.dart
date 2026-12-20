@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../utils/ohos.dart';
+
 class NativeLocation {
   final double latitude;
   final double longitude;
@@ -43,6 +45,8 @@ class NativeLocationService {
 
   Future<NativeLocation?> getCurrentLocation() async {
     try {
+      // 鸿蒙首版没有 geolocator 实现，行程可记录但取不到坐标
+      if (!supportsLocation) return null;
       if (!await Geolocator.isLocationServiceEnabled()) return null;
 
       var permission = await Geolocator.checkPermission();
@@ -86,6 +90,7 @@ class NativeLocationService {
   ///
   /// 仅在 Android 原生平台可用；Web / iOS 会返回空流。
   Stream<GpsLocationUpdate> locationStream() {
+    if (!supportsLocation) return const Stream.empty();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return _locationStreamChannel.receiveBroadcastStream().map((event) {
         final map = event as Map<dynamic, dynamic>;

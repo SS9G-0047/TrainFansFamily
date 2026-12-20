@@ -6,6 +6,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/ble_warning_message.dart';
+import '../utils/ohos.dart';
 import 'app_settings_service.dart';
 import 'camera_position_service.dart';
 import 'lock_screen_overlay.dart';
@@ -84,6 +85,10 @@ class BleWarningService extends ChangeNotifier {
   }
 
   Future<bool> ensureBluetoothReady() async {
+    if (!supportsBleWarning) {
+      _setStatus('鸿蒙版暂不支持蓝牙互助');
+      return false;
+    }
     if (TEST) {
       _startTestMode();
       _setStatus('BLE 测试模式运行中');
@@ -137,6 +142,10 @@ class BleWarningService extends ChangeNotifier {
     if (TEST) {
       _startTestMode();
       _setStatus('BLE 测试模式运行中，不连接真实设备');
+      return;
+    }
+    if (!supportsBleWarning) {
+      _setStatus('鸿蒙版暂不支持蓝牙互助');
       return;
     }
 

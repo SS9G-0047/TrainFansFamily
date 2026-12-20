@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../config/app_endpoints.dart';
 import '../../models/account_user.dart';
+import '../../utils/secure_store.dart';
 
 /// 账号接口的调用结果（发送验证码 / 登录）。
 class AccountResult {
@@ -60,7 +60,6 @@ class AccountService extends ChangeNotifier {
   static const String _cookieKey = 'account.session';
   static const String _profileKey = 'account.profile';
   static const Duration _timeout = Duration(seconds: 20);
-  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
   bool _ready = false;
   bool _busy = false;
@@ -78,6 +77,9 @@ class AccountService extends ChangeNotifier {
 
   bool get isLoggedIn => _user != null;
 
+  /// 当前账号是否被官网后台授予开发者权限（用于时间快进等调试能力）。
+  bool get isDeveloper => _user?.isDeveloper ?? false;
+
   /// 本机是否保存了登录会话（用于同步等后台请求）。
   bool get hasSession => _cookie.isNotEmpty;
 
@@ -94,7 +96,7 @@ class AccountService extends ChangeNotifier {
   Future<void> initialize() async {
     if (_ready) return;
     try {
-      _cookie = (await _secureStorage.read(key: _cookieKey)) ?? '';
+      _cookie = (await SecureStore.read(_cookieKey)) ?? '';
       final preferences = await SharedPreferences.getInstance();
       final raw = preferences.getString(_profileKey);
       if (raw != null && raw.isNotEmpty) {
@@ -377,7 +379,7 @@ class AccountService extends ChangeNotifier {
 
   Future<void> _persist() async {
     try {
-      await _secureStorage.write(key: _cookieKey, value: _cookie);
+      await SecureStore.write(_cookieKey, _cookie);
     } catch (_) {
       // 写入失败只影响下次自动登录，本次登录照常可用。
     }
@@ -399,7 +401,7 @@ class AccountService extends ChangeNotifier {
     _cookie = '';
     _user = null;
     try {
-      await _secureStorage.delete(key: _cookieKey);
+      await SecureStore.delete(_cookieKey);
     } catch (_) {
       // 忽略
     }
